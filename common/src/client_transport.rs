@@ -179,6 +179,7 @@ impl ClientTransport {
                             let _ = delivery.acker.ack(BasicAckOptions::default()).await;
                         }
                     }
+                    else => break,
                 }
             }
         }))
