@@ -1815,6 +1815,42 @@ pub struct OrchestratorPlan {
 //
 
 /// Messages that can be sent from client to server via CLIENT_SIGNAL_QUEUE
+/// Summary metadata for a persisted server-side orchestrator session.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct OrchestratorSessionSummary {
+    pub session_id: String,
+    pub client_id: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub title: Option<String>,
+    pub status: String,
+    pub message_count: usize,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Single persisted message in a server-side orchestrator session.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct OrchestratorSessionMessage {
+    pub id: i64,
+    pub role: String,
+    pub content: String,
+    pub tool_name: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub is_error: bool,
+    pub created_at: String,
+}
+
+/// Full detail (metadata + ordered messages) for a persisted orchestrator session.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct OrchestratorSessionDetail {
+    pub summary: OrchestratorSessionSummary,
+    pub messages: Vec<OrchestratorSessionMessage>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub enum ClientSignalMessage {
     Registration(ClientRegistration),
@@ -1854,6 +1890,23 @@ pub enum ClientSignalMessage {
     DocHelperCancel {
         client_id: String,
         request_id: String,
+    },
+
+    //
+    // Persistent server-side orchestrator sessions.
+    //
+    OrchestratorSessionList {
+        client_id: String,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    OrchestratorSessionGet {
+        client_id: String,
+        session_id: String,
+    },
+    OrchestratorSessionDelete {
+        client_id: String,
+        session_id: String,
     },
 
     //
@@ -2392,6 +2445,20 @@ pub enum ClientDirectMessage {
     DocHelperError {
         request_id: String,
         message: String,
+    },
+
+    //
+    // Persistent server-side orchestrator session responses.
+    //
+    OrchestratorSessionListResponse {
+        sessions: Vec<OrchestratorSessionSummary>,
+    },
+    OrchestratorSessionGetResponse {
+        session: Option<OrchestratorSessionDetail>,
+    },
+    OrchestratorSessionDeleteResponse {
+        session_id: String,
+        deleted: bool,
     },
 
     //

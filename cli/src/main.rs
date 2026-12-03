@@ -229,9 +229,9 @@ async fn run() -> Result<()> {
     }
 
     let resume = if cli.continue_last {
-        session_store::most_recent()?
+        load_most_recent_session(&rabbitmq_url, cli.timeout).await?
     } else if cli.resume {
-        select_session_interactive()?
+        select_session_interactive(&rabbitmq_url, cli.timeout).await?
     } else {
         None
     };
@@ -239,14 +239,136 @@ async fn run() -> Result<()> {
     run_tui(&rabbitmq_url, cli.timeout, resume).await
 }
 
-fn select_session_interactive() -> Result<Option<session_store::StoredSession>> {
+fn detail_to_stored_session(
+    detail: common::OrchestratorSessionDetail,
+) -> session_store::StoredSession {
+    let parse_ms = |ts: &str| -> u128 {
+        chrono::DateTime::parse_from_rfc3339(ts)
+            .map(|dt| dt.timestamp_millis().max(0) as u128)
+            .unwrap_or(0)
+    };
+    let messages = detail
+        .messages
+        .into_iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .map(|m| session_store::StoredMessage {
+            role: m.role,
+            text: m.content,
+        })
+        .collect();
+    session_store::StoredSession {
+        session_id: detail.summary.session_id,
+        created_at_ms: parse_ms(&detail.summary.created_at),
+        updated_at_ms: parse_ms(&detail.summary.updated_at),
+        provider: detail.summary.provider,
+        model: detail.summary.model,
+        messages,
+    }
+}
+
+async fn load_most_recent_session(
+    rabbitmq_url: &str,
+    timeout: u64,
+) -> Result<Option<session_store::StoredSession>> {
+    let client_id = ephemeral_client_id("resume");
+    if let Ok(client) = client::Client::connect(rabbitmq_url, timeout, client_id).await {
+        let server_session = match client.list_orchestrator_sessions(Some(1)).await {
+            Ok(list) => match list.into_iter().next() {
+                Some(summary) => client
+                    .get_orchestrator_session(&summary.session_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(detail_to_stored_session),
+                None => None,
+            },
+            Err(_) => None,
+        };
+        client.disconnect().await;
+        if server_session.is_some() {
+            return Ok(server_session);
+        }
+    }
+    session_store::most_recent()
+}
+
+async fn select_session_interactive(
+    rabbitmq_url: &str,
+    timeout: u64,
+) -> Result<Option<session_store::StoredSession>> {
+    //
+    // Prefer persistent server-side orchestrator sessions so users can resume
+    // across machines; fall back to local ~/.praxis/sessions/ files if the
+    // service has none or is unreachable.
+    //
+    let client_id = ephemeral_client_id("resume");
+    if let Ok(client) = client::Client::connect(rabbitmq_url, timeout, client_id).await {
+        if let Ok(server_sessions) = client.list_orchestrator_sessions(Some(30)).await {
+            if !server_sessions.is_empty() {
+                println!("Saved orchestrator sessions (service):");
+                for (i, s) in server_sessions.iter().enumerate() {
+                    let preview = s
+                        .title
+                        .as_deref()
+                        .map(|t| {
+                            let t = t.replace('\n', " ");
+                            if t.len() > 60 {
+                                format!("{}…", common::truncate_str(&t, 60))
+                            } else {
+                                t
+                            }
+                        })
+                        .unwrap_or_else(|| "(empty)".to_string());
+                    let when = chrono::DateTime::parse_from_rfc3339(&s.updated_at)
+                        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_else(|_| s.updated_at.clone());
+                    println!(
+                        "  [{}] {}  [{}] ({} msgs)  {}",
+                        i + 1,
+                        when,
+                        common::short_id(&s.session_id),
+                        s.message_count,
+                        preview
+                    );
+                }
+                print!(
+                    "Select session (1-{}, or empty to cancel): ",
+                    server_sessions.len()
+                );
+                use std::io::Write;
+                std::io::stdout().flush().ok();
+
+                let mut input = String::new();
+                std::io::stdin().read_line(&mut input)?;
+                let input = input.trim();
+                if input.is_empty() {
+                    client.disconnect().await;
+                    return Ok(None);
+                }
+                let idx: usize = match input.parse::<usize>() {
+                    Ok(n) if n >= 1 && n <= server_sessions.len() => n - 1,
+                    _ => {
+                        eprintln!("Invalid selection");
+                        client.disconnect().await;
+                        return Ok(None);
+                    }
+                };
+                let chosen_id = server_sessions[idx].session_id.clone();
+                let detail = client.get_orchestrator_session(&chosen_id).await?;
+                client.disconnect().await;
+                return Ok(detail.map(detail_to_stored_session));
+            }
+        }
+        client.disconnect().await;
+    }
+
     let sessions = session_store::list()?;
     if sessions.is_empty() {
-        eprintln!("No saved orchestrator sessions found in ~/.praxis/sessions/");
+        eprintln!("No saved orchestrator sessions found on service or in ~/.praxis/sessions/");
         return Ok(None);
     }
 
-    println!("Saved orchestrator sessions:");
+    println!("Saved orchestrator sessions (local):");
     for (i, s) in sessions.iter().enumerate() {
         let preview = s
             .first_user_text()

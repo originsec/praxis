@@ -26,6 +26,7 @@ use crate::acp_server::{
     session_update_user_text,
 };
 use crate::config::ServiceConfig;
+use crate::database::Database;
 use crate::messaging::send_to_client;
 
 const ORCHESTRATOR_PROMPT: &str = include_str!("prompts/orchestrator.prompt");
@@ -201,13 +202,26 @@ impl OrchestratorSession {
 pub struct OrchestratorManager {
     sessions: RwLock<HashMap<String, OrchestratorSession>>,
     shared_mcp: RwLock<Option<SharedMcp>>,
+    database: Arc<Database>,
 }
 
 impl OrchestratorManager {
-    pub fn new() -> Self {
+    pub fn new(database: Arc<Database>) -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
             shared_mcp: RwLock::new(None),
+            database,
+        }
+    }
+
+    pub async fn load_session_history(&self, session_id: &str) -> Option<Vec<(String, String)>> {
+        match self.database.get_orchestrator_session(session_id).await {
+            Ok(Some(_)) => self
+                .database
+                .get_orchestrator_conversation_history(session_id)
+                .await
+                .ok(),
+            _ => None,
         }
     }
 
@@ -421,6 +435,24 @@ impl OrchestratorManager {
         let client_id_owned = client_id.to_string();
         let sid = session_id_owned.clone();
         let publish_channel_clone = publish_channel.clone();
+        let db = self.database.clone();
+
+        if let Err(e) = db
+            .upsert_orchestrator_session(
+                &sid,
+                client_id,
+                Some(&model_def.provider),
+                Some(&model),
+                "active",
+            )
+            .await
+        {
+            common::log_warn!(
+                "Failed to persist orchestrator session {}: {}",
+                common::short_id(&sid),
+                e
+            );
+        }
 
         //
         // The session task is detached: dropping a JoinHandle does not abort
@@ -449,6 +481,9 @@ impl OrchestratorManager {
                 );
 
                 conversation_history.push(Message::user(&prompt));
+                let _ = db
+                    .append_orchestrator_message(&sid, "user", &prompt, None, None, false)
+                    .await;
                 send_msg!(session_update_user_text(&sid, &prompt));
 
                 let max_history = history_count + 1;
@@ -595,6 +630,20 @@ impl OrchestratorManager {
                                 common::short_id(tool_id)
                             );
                             let tool_input_value = serde_json::to_value(tool_args).ok();
+                            let tool_input_str = tool_input_value
+                                .as_ref()
+                                .map(|v| v.to_string())
+                                .unwrap_or_default();
+                            let _ = db
+                                .append_orchestrator_message(
+                                    &sid,
+                                    "tool_call",
+                                    &tool_input_str,
+                                    Some(tool_name),
+                                    Some(tool_id),
+                                    false,
+                                )
+                                .await;
                             send_msg!(session_update_tool_call(
                                 &sid,
                                 tool_id,
@@ -654,12 +703,30 @@ impl OrchestratorManager {
                                 }
                             }
 
+                            let _ = db
+                                .append_orchestrator_message(
+                                    &sid,
+                                    "tool_result",
+                                    result,
+                                    Some(tool_name),
+                                    Some(tool_id),
+                                    *is_error,
+                                )
+                                .await;
                             send_msg!(session_update_tool_result(
                                 &sid, tool_id, result, *is_error
                             ));
                         }
 
                         if let Some(usage) = &stream_usage {
+                            let _ = db
+                                .add_orchestrator_session_usage(
+                                    &sid,
+                                    usage.prompt_tokens,
+                                    usage.completion_tokens,
+                                    usage.total_tokens,
+                                )
+                                .await;
                             send_msg!(session_update_usage(
                                 &sid,
                                 usage.prompt_tokens,
@@ -690,6 +757,14 @@ impl OrchestratorManager {
                     }
 
                     if let Some(usage) = &stream_usage {
+                        let _ = db
+                            .add_orchestrator_session_usage(
+                                &sid,
+                                usage.prompt_tokens,
+                                usage.completion_tokens,
+                                usage.total_tokens,
+                            )
+                            .await;
                         send_msg!(session_update_usage(
                             &sid,
                             usage.prompt_tokens,
@@ -698,6 +773,16 @@ impl OrchestratorManager {
                         ));
                     }
 
+                    let _ = db
+                        .append_orchestrator_message(
+                            &sid,
+                            "assistant",
+                            &full_response,
+                            None,
+                            None,
+                            false,
+                        )
+                        .await;
                     conversation_history.push(Message::assistant(&full_response));
                     break;
                 }
@@ -794,6 +879,11 @@ impl OrchestratorManager {
                 }
             }
         }
+        drop(sessions);
+        let _ = self
+            .database
+            .set_orchestrator_session_status(session_id, "closed")
+            .await;
     }
 
     //
