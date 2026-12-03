@@ -649,6 +649,10 @@ return {
     return helpers.run_standard_recon(ctx, build_recon_config())
   end,
 
+  probe_sessions = function(ctx)
+    return helpers.run_session_probe(ctx, build_recon_config())
+  end,
+
   create_session = function(ctx)
     return run_create_session(ctx)
   end,
