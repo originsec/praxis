@@ -8,6 +8,7 @@ use crate::state::NodeRegistry;
 pub enum VirtualTable {
     AgentLogs,
     EventLogs,
+    McpTrafficLogs,
     NodeLogs,
     OrchestratorSessionLogs,
     ReconLogs,
@@ -26,6 +27,7 @@ impl VirtualTable {
         match self {
             VirtualTable::AgentLogs => "AgentLogs",
             VirtualTable::EventLogs => "EventLogs",
+            VirtualTable::McpTrafficLogs => "McpTrafficLogs",
             VirtualTable::NodeLogs => "NodeLogs",
             VirtualTable::OrchestratorSessionLogs => "OrchestratorSessionLogs",
             VirtualTable::ReconLogs => "ReconLogs",
@@ -43,6 +45,7 @@ impl VirtualTable {
 pub const ALL_TABLES: &[VirtualTable] = &[
     VirtualTable::AgentLogs,
     VirtualTable::EventLogs,
+    VirtualTable::McpTrafficLogs,
     VirtualTable::NodeLogs,
     VirtualTable::OrchestratorSessionLogs,
     VirtualTable::ReconLogs,
