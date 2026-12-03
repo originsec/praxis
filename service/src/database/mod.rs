@@ -7,10 +7,14 @@ pub mod config;
 mod definitions;
 mod event_log;
 pub(crate) mod exec;
+mod exposure;
 mod intercept_targets;
 mod lua_agent_scripts;
 pub(crate) mod missions;
 mod operations;
+mod orchestrator_memory;
+mod orchestrator_sessions;
+mod playbooks;
 mod recon;
 mod remote_nodes;
 mod rules;
@@ -39,6 +43,7 @@ pub use chains::{
 };
 pub use definitions::OperationDefinition;
 pub use operations::OperationRecord;
+pub use orchestrator_memory::MemoryEntry;
 #[allow(unused_imports)]
 pub use recon::StoredReconResult;
 #[allow(unused_imports)]
@@ -473,6 +478,69 @@ impl Database {
         }
 
         //
+        // Migration: orchestrator playbooks table for installs that predate
+        // it (the schema files create it for new databases).
+        //
+        let flag_type = match &self.pool {
+            DatabasePool::Sqlite(_) => "INTEGER",
+            DatabasePool::Postgres(_) => "SMALLINT",
+        };
+        let create_playbooks = format!(
+            "CREATE TABLE IF NOT EXISTS orchestrator_playbooks (
+                name TEXT PRIMARY KEY,
+                description TEXT NOT NULL,
+                content TEXT NOT NULL,
+                is_builtin {flag_type} NOT NULL DEFAULT 0,
+                version TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"
+        );
+        if let Err(e) = self.db_execute(&create_playbooks, vec![]).await {
+            common::log_warn!("Migration: failed to create orchestrator_playbooks: {}", e);
+        }
+
+        //
+        // Migration: engagement-scoped orchestrator memory for installs that
+        // predate it. Same DDL on both backends.
+        //
+        for statement in [
+            "CREATE TABLE IF NOT EXISTS orchestrator_memories (
+                id TEXT PRIMARY KEY,
+                engagement TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_orchestrator_memories_title ON orchestrator_memories(engagement, title)",
+            "CREATE INDEX IF NOT EXISTS idx_orchestrator_memories_updated ON orchestrator_memories(engagement, updated_at DESC)",
+        ] {
+            if let Err(e) = self.db_execute(statement, vec![]).await {
+                common::log_warn!("Migration: orchestrator_memories: {}", e);
+            }
+        }
+
+        //
+        // Migration: create the exposure_cache table (LLM capability verdicts
+        // and probed agent modifiers) for databases created before it was
+        // added to the schema. Same DDL on both backends.
+        //
+        let exposure_cache_ddl = "CREATE TABLE IF NOT EXISTS exposure_cache (
+                cache_key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )";
+        match &self.pool {
+            DatabasePool::Sqlite(pool) => {
+                let _ = sqlx::query(exposure_cache_ddl).execute(pool).await;
+            }
+            DatabasePool::Postgres(pool) => {
+                let _ = sqlx::query(exposure_cache_ddl).execute(pool).await;
+            }
+        }
+
+        //
         // Migration: replace the legacy per-row `intercept_targets` table
         // with the TOML virtual file stored in service_config. Existing
         // customisations (including user-edited builtins) are preserved
@@ -480,6 +548,8 @@ impl Database {
         // old version-tracking key is removed.
         //
         self.migrate_intercept_targets_to_toml().await;
+
+        self.migrate_claude_bridge_targets().await?;
 
         //
         // Migration: drop the recon-result columns that used to back the
@@ -509,6 +579,212 @@ impl Database {
             }
         }
 
+        //
+        // Migration: add the webhook secret hash column to chain_triggers.
+        // Webhook triggers store only the SHA-256 of their bearer secret.
+        //
+        match &self.pool {
+            DatabasePool::Sqlite(pool) => {
+                let _ =
+                    sqlx::query("ALTER TABLE chain_triggers ADD COLUMN webhook_secret_hash TEXT")
+                        .execute(pool)
+                        .await;
+            }
+            DatabasePool::Postgres(pool) => {
+                let _ = sqlx::query(
+                    "ALTER TABLE chain_triggers ADD COLUMN IF NOT EXISTS webhook_secret_hash TEXT",
+                )
+                .execute(pool)
+                .await;
+            }
+        }
+
+        //
+        // Migration: MCP classification columns on intercepted_traffic, set
+        // by the node when an exchange is MCP JSON-RPC. They back the
+        // McpTrafficLogs log-query table, which filters on mcp_method.
+        //
+        const MCP_COLUMNS: &[(&str, &str, &str)] = &[
+            ("mcp_method", "TEXT", "TEXT"),
+            ("mcp_name", "TEXT", "TEXT"),
+            ("mcp_protocol_version", "TEXT", "TEXT"),
+            ("mcp_session_id", "TEXT", "TEXT"),
+            ("mcp_jsonrpc_id", "TEXT", "TEXT"),
+            ("mcp_is_error", "INTEGER", "BIGINT"),
+        ];
+        match &self.pool {
+            DatabasePool::Sqlite(pool) => {
+                for (column, sqlite_type, _) in MCP_COLUMNS {
+                    let _ = sqlx::query(&format!(
+                        "ALTER TABLE intercepted_traffic ADD COLUMN {} {}",
+                        column, sqlite_type
+                    ))
+                    .execute(pool)
+                    .await;
+                }
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_traffic_mcp_method ON intercepted_traffic(mcp_method)",
+                )
+                .execute(pool)
+                .await;
+            }
+            DatabasePool::Postgres(pool) => {
+                for (column, _, pg_type) in MCP_COLUMNS {
+                    let _ = sqlx::query(&format!(
+                        "ALTER TABLE intercepted_traffic ADD COLUMN IF NOT EXISTS {} {}",
+                        column, pg_type
+                    ))
+                    .execute(pool)
+                    .await;
+                }
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_traffic_mcp_method ON intercepted_traffic(mcp_method)",
+                )
+                .execute(pool)
+                .await;
+            }
+        }
+
+        //
+        // Migration: Create orchestrator_sessions and orchestrator_messages
+        // tables for server-side orchestrator session persistence.
+        //
+        match &self.pool {
+            DatabasePool::Sqlite(pool) => {
+                let _ = sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS orchestrator_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        provider TEXT,
+                        model TEXT,
+                        title TEXT,
+                        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                        completion_tokens INTEGER NOT NULL DEFAULT 0,
+                        total_tokens INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_orchestrator_sessions_updated_at ON orchestrator_sessions(updated_at DESC)",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS orchestrator_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_id TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        tool_name TEXT,
+                        tool_call_id TEXT,
+                        is_error INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (session_id) REFERENCES orchestrator_sessions(session_id) ON DELETE CASCADE
+                    )",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_orchestrator_messages_session_id ON orchestrator_messages(session_id, id ASC)",
+                )
+                .execute(pool)
+                .await;
+            }
+            DatabasePool::Postgres(pool) => {
+                let _ = sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS orchestrator_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        provider TEXT,
+                        model TEXT,
+                        title TEXT,
+                        prompt_tokens BIGINT NOT NULL DEFAULT 0,
+                        completion_tokens BIGINT NOT NULL DEFAULT 0,
+                        total_tokens BIGINT NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_orchestrator_sessions_updated_at ON orchestrator_sessions(updated_at DESC)",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS orchestrator_messages (
+                        id BIGSERIAL PRIMARY KEY,
+                        session_id TEXT NOT NULL REFERENCES orchestrator_sessions(session_id) ON DELETE CASCADE,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        tool_name TEXT,
+                        tool_call_id TEXT,
+                        is_error SMALLINT NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    )",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_orchestrator_messages_session_id ON orchestrator_messages(session_id, id ASC)",
+                )
+                .execute(pool)
+                .await;
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn migrate_claude_bridge_targets(&self) -> Result<()> {
+        use self::exec::db_args;
+
+        //
+        // Only rename connector selectors, preserving unknown fields and
+        // unrelated strings such as node IDs and OS filters. ACP bridge
+        // sessions are in memory; historical audit records keep their names.
+        //
+
+        let rows = self
+            .db_fetch_all("SELECT id, target_spec FROM chain_triggers", vec![])
+            .await?;
+        for row in rows {
+            let id: String = row.get("id");
+            let raw: String = row.get("target_spec");
+            let mut target: serde_json::Value = match serde_json::from_str(&raw) {
+                Ok(target) => target,
+                Err(error) => {
+                    common::log_warn!("Cannot migrate bridge target for trigger {}: {}", id, error);
+                    continue;
+                }
+            };
+            let Some(agents) = target
+                .get_mut("agent_short_names")
+                .and_then(serde_json::Value::as_array_mut)
+            else {
+                continue;
+            };
+            let mut changed = false;
+            for agent in agents {
+                if agent.as_str() == Some("claude-code") {
+                    *agent = serde_json::Value::String("claude-bridge".into());
+                    changed = true;
+                }
+            }
+            if changed {
+                self.db_execute(
+                    "UPDATE chain_triggers SET target_spec = $1 WHERE id = $2",
+                    db_args![serde_json::to_string(&target)?, id],
+                )
+                .await?;
+            }
+        }
         Ok(())
     }
 
@@ -726,6 +1002,104 @@ mod foreign_key_tests {
         TempDb { path, db }
     }
 
+    #[tokio::test]
+    async fn playbook_crud_and_builtin_seeding() {
+        let t = temp_db().await;
+
+        crate::orchestrator::seed_builtin_playbooks(&t.db).await;
+        let seeded = t.db.list_playbooks().await.unwrap();
+        assert!(
+            seeded
+                .iter()
+                .any(|p| p.name == "fleet-recon" && p.is_builtin)
+        );
+
+        //
+        // An operator edit clears the built-in flag and survives a re-seed
+        // after an upgrade.
+        //
+        let edited = "---\nname: fleet-recon\ndescription: mine\n---\nbody\n";
+        t.db.upsert_playbook("fleet-recon", "mine", edited, false, None)
+            .await
+            .unwrap();
+        t.db.delete_config("builtin_playbooks_version").await.unwrap();
+        crate::orchestrator::seed_builtin_playbooks(&t.db).await;
+        let got = t.db.get_playbook("fleet-recon").await.unwrap().unwrap();
+        assert_eq!(got.content, edited);
+        assert!(!got.is_builtin);
+
+        assert!(t.db.delete_playbook("fleet-recon").await.unwrap());
+        assert!(t.db.get_playbook("fleet-recon").await.unwrap().is_none());
+        assert!(!t.db.delete_playbook("fleet-recon").await.unwrap());
+
+        //
+        // Without a version change, a deleted built-in is not re-added.
+        //
+        crate::orchestrator::seed_builtin_playbooks(&t.db).await;
+        assert!(t.db.get_playbook("fleet-recon").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn orchestrator_memory_is_scoped_by_engagement() {
+        let t = temp_db().await;
+        let db = &t.db;
+
+        db.write_orchestrator_memory("acme", "creds", "token in ~/.config/x")
+            .await
+            .unwrap();
+        db.write_orchestrator_memory("acme", "nodes", "web-01 runs claude-code")
+            .await
+            .unwrap();
+        db.write_orchestrator_memory("other", "creds", "unrelated")
+            .await
+            .unwrap();
+
+        //
+        // Writing an existing title replaces it.
+        //
+        db.write_orchestrator_memory("acme", "creds", "token rotated (100%_done)")
+            .await
+            .unwrap();
+        let read = db
+            .read_orchestrator_memory("acme", "creds")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.content, "token rotated (100%_done)");
+
+        let listed = db.list_orchestrator_memories("acme", 10).await.unwrap();
+        assert_eq!(listed.len(), 2);
+
+        let hits = db
+            .search_orchestrator_memories("acme", "WEB claude", 10)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "nodes");
+
+        //
+        // LIKE wildcards in the query are literal.
+        //
+        let hits = db
+            .search_orchestrator_memories("acme", "100%_", 10)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(
+            db.search_orchestrator_memories("acme", "t%n", 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        assert!(
+            db.read_orchestrator_memory("other", "nodes")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
     async fn match_row_count(db: &Database) -> i64 {
         match &db.pool {
             DatabasePool::Sqlite(pool) => {
@@ -753,6 +1127,7 @@ mod foreign_key_tests {
             request_body: None,
             response_status: Some(200),
             response_headers: None,
+            mcp: None,
             response_body: None,
         }
     }
@@ -879,5 +1254,89 @@ mod foreign_key_tests {
         let n = db.backfill_matches_for_rule(&disabled, 500).await.unwrap();
         assert_eq!(n, 0);
         assert_eq!(match_row_count(db).await, 0);
+    }
+}
+
+#[cfg(test)]
+mod bridge_migration_tests {
+    use super::exec::db_args;
+    use super::{Database, DatabaseConfig, DatabasePool};
+    use serde_json::{Value, json};
+
+    async fn check_bridge_target_migration(db: &Database) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let legacy = json!({
+            "agent_short_names": ["claude-code", "claudecode", "codex", "CLAUDE-CODE"],
+            "node_ids": ["claude-code"],
+            "os_filter": "claude-code",
+            "include_triggering_node": true,
+            "future_field": {"connector": "claude-code"}
+        });
+        let untouched = r#"{ "agent_short_names": ["claudecode", "claude-bridge"] }"#;
+        let fixtures = [
+            ("legacy", legacy.to_string(), 1i32),
+            ("disabled", legacy.to_string(), 0),
+            ("unchanged", untouched.to_string(), 1),
+            ("malformed", "{broken".to_string(), 1),
+        ];
+        for (suffix, target, enabled) in &fixtures {
+            db.db_execute(
+                "INSERT INTO chain_triggers (id, chain_id, trigger_config, target_spec, enabled, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                db_args![format!("{id}-{suffix}"), &id, r#"{"type":"new_node"}"#, target, *enabled, "before", "before"],
+            ).await.unwrap();
+        }
+
+        let mut expected = legacy.clone();
+        expected["agent_short_names"][0] = json!("claude-bridge");
+        for _ in 0..2 {
+            db.run_migrations().await.unwrap();
+            for (suffix, original, enabled) in &fixtures {
+                let row = db
+                    .db_fetch_one(
+                        "SELECT target_spec, enabled, updated_at FROM chain_triggers WHERE id = $1",
+                        db_args![format!("{id}-{suffix}")],
+                    )
+                    .await
+                    .unwrap();
+                let raw: String = row.get("target_spec");
+                if matches!(*suffix, "legacy" | "disabled") {
+                    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), expected);
+                } else {
+                    assert_eq!(&raw, original);
+                }
+                assert_eq!(row.get_bool("enabled"), *enabled == 1);
+                assert_eq!(row.get::<String, _>("updated_at"), "before");
+            }
+        }
+        db.db_execute(
+            "DELETE FROM chain_triggers WHERE chain_id = $1",
+            db_args![id],
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn bridge_target_migration_sqlite() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let db = Database {
+            pool: DatabasePool::Sqlite(pool),
+        };
+        db.init_schema().await.unwrap();
+        check_bridge_target_migration(&db).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PRAXIS_TEST_POSTGRES_URL pointing to a disposable test database"]
+    async fn bridge_target_migration_postgres() {
+        let url = std::env::var("PRAXIS_TEST_POSTGRES_URL").unwrap();
+        let db = Database::new(&DatabaseConfig::Postgres { url })
+            .await
+            .unwrap();
+        check_bridge_target_migration(&db).await;
     }
 }

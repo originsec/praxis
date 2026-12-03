@@ -154,13 +154,15 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 //
 // Supports two modes:
 //   - Environment variable (WebView2): set debug_port_env_var + debug_port_format
-//   - CLI argument (Electron): set debug_port_cli_arg
+//   - CLI argument (Electron/M365 Copilot): set debug_port_cli_arg
 //
 // Config table fields:
 //   process_path        (string)  Path to the executable
 //   debug_port_env_var  (string?) Env var name for the debug port argument
 //   debug_port_format   (string?) Format string, e.g. "--remote-debugging-port={}"
 //   debug_port_cli_arg  (string?) CLI arg format string, e.g. "--remote-debugging-port={}"
+//   extra_args          (table?)  Additional CLI args appended after the debug
+//                                 port arg, e.g. { "--user-data-dir=..." }
 //   base_port           (number)  Base port number
 //   port_range          (number)  Range for random port selection
 //   kill_existing       (bool?)   Whether to kill existing processes first
@@ -174,6 +176,10 @@ fn cdp_spawn_and_connect(config: &Table) -> Result<(String, Option<String>)> {
     let debug_port_env_var: Option<String> = config.get("debug_port_env_var").unwrap_or(None);
     let debug_port_format: Option<String> = config.get("debug_port_format").unwrap_or(None);
     let debug_port_cli_arg: Option<String> = config.get("debug_port_cli_arg").unwrap_or(None);
+    let extra_args: Vec<String> = config
+        .get::<Option<Vec<String>>>("extra_args")
+        .map_err(|e| anyhow!("invalid extra_args: {}", e))?
+        .unwrap_or_default();
     let base_port: u16 = config
         .get("base_port")
         .map_err(|e| anyhow!("missing base_port: {}", e))?;
@@ -235,12 +241,13 @@ fn cdp_spawn_and_connect(config: &Table) -> Result<(String, Option<String>)> {
         None
     };
 
-    let cli_args: Vec<String> = if use_cli {
+    let mut cli_args: Vec<String> = if use_cli {
         let fmt = debug_port_cli_arg.as_ref().unwrap();
         vec![fmt.replace("{}", &port_str)]
     } else {
         vec![]
     };
+    cli_args.extend(extra_args);
 
     let spawn_result = crate::utils::spawn_process_detached(
         &process_path,
@@ -268,8 +275,22 @@ fn cdp_spawn_and_connect(config: &Table) -> Result<(String, Option<String>)> {
     #[cfg(not(windows))]
     let desktop_id: Option<String> = None;
 
-    let ws_url = block_on(discover_ws_url(port))?;
-    let page = block_on(connect_to_devtools_chrome(&ws_url))?;
+    let connect_result: Result<_> = (|| {
+        let ws_url = block_on(discover_ws_url(port))?;
+        block_on(connect_to_devtools_chrome(&ws_url))
+    })();
+
+    let page = match connect_result {
+        Ok(page) => page,
+        Err(e) => {
+            crate::utils::terminate_process_tree(pid);
+            #[cfg(windows)]
+            if let Some(ref id) = desktop_id {
+                super::runtime::release_desktop_handle(id);
+            }
+            return Err(e);
+        }
+    };
 
     let handle = uuid::Uuid::new_v4().to_string();
     let mut map = CDP_CONNECTIONS.lock_safe();

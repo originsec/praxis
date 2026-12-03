@@ -2,9 +2,10 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::connector_author::{ConnectorAuthorOutcome, ConnectorAuthorRequest};
 use crate::{
     ChainDefinitionFull, ChainDefinitionInfo, ChainDefinitionInput, ChainExecutionUpdate,
-    ChainTriggerInfo, InterceptedTrafficEntry, OperationDefinitionInfo, ReconResult,
+    ChainTriggerInfo, InterceptedTrafficEntry, OperationDefinitionInfo, PlaybookInfo, ReconResult,
     SemanticOpUpdate, SemanticOperationSpec, SystemState, TargetSpec, TrafficSearchFilters,
     TriggerConfig,
 };
@@ -176,4 +177,31 @@ pub trait McpClient: Send + Sync {
 
     /// Reset a node (cancel all operations, tear down state, re-register).
     async fn reset_node(&self, node_id: &str) -> Result<()>;
+
+    /// List orchestrator playbooks.
+    async fn list_playbooks(&self) -> Result<Vec<PlaybookInfo>>;
+
+    /// Create or replace a playbook from SKILL.md content. Returns its name.
+    async fn save_playbook(&self, content: String) -> Result<String>;
+
+    /// Delete a playbook by name. Returns whether it existed.
+    async fn delete_playbook(&self, name: &str) -> Result<bool>;
+
+    /// Compute the agent exposure (lethal-trifecta) report from stored recon.
+    async fn get_exposure_report(
+        &self,
+        options: crate::exposure::ExposureOptions,
+    ) -> Result<crate::exposure::ExposureReport>;
+
+    //
+    // Run an LLM-assisted connector authoring workflow (generate / repair /
+    // validate) on the service and wait for its outcome. Cancelling `cancel`
+    // aborts the workflow on the service as well.
+    //
+
+    async fn connector_author(
+        &self,
+        request: ConnectorAuthorRequest,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<ConnectorAuthorOutcome>;
 }

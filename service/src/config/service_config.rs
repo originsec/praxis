@@ -17,6 +17,31 @@ pub const LLM_FEATURE_TRAFFIC_PARSER: &str = "llm_feature_traffic_parser";
 pub const LLM_FEATURE_SEMANTIC_OPS: &str = "llm_feature_semantic_ops";
 pub const LLM_FEATURE_ORCHESTRATOR: &str = "llm_feature_orchestrator";
 pub const LLM_FEATURE_DOC_HELPER: &str = "llm_feature_doc_helper";
+pub const LLM_FEATURE_CONNECTOR_AUTHOR: &str = "llm_feature_connector_author";
+
+/// Orchestrator model output cap (tokens per model response).
+pub const LLM_ORCHESTRATOR_MAX_TOKENS: &str = "llm_orchestrator_max_tokens";
+
+/// Orchestrator tool-calling mode: "auto" (provider default), "native"
+/// (provider function-calling API) or "manual" (prompt-based JSON calls).
+pub const LLM_ORCHESTRATOR_TOOL_MODE: &str = "llm_orchestrator_tool_mode";
+
+/// Request model reasoning (extended thinking) for the Orchestrator and
+/// show it in the client. Default on.
+pub const LLM_ORCHESTRATOR_THINKING: &str = "llm_orchestrator_thinking";
+
+/// Optional reasoning effort hint for the Orchestrator (low, medium, high,
+/// xhigh, max). Sent as Anthropic output_config.effort or OpenAI
+/// reasoning_effort; empty leaves the provider default.
+pub const LLM_ORCHESTRATOR_EFFORT: &str = "llm_orchestrator_effort";
+
+/// Orchestrator conversation budget in estimated tokens. Above it, older
+/// turns are summarized into a single message (default 100000).
+pub const LLM_ORCHESTRATOR_CONTEXT_BUDGET: &str = "llm_orchestrator_context_budget";
+
+/// Require operator approval (ACP session/request_permission) before the
+/// Orchestrator runs mutating tools. Default on.
+pub const LLM_ORCHESTRATOR_APPROVAL_GATE: &str = "llm_orchestrator_approval_gate";
 
 /// Maximum text-body data sent to the Traffic Parser, in KiB.
 pub const TRAFFIC_PARSER_BODY_LIMIT_KB: &str = "llm_traffic_parser_body_limit_kb";
@@ -54,6 +79,15 @@ pub const CLAUDE_CCRV2_PORT: &str = "claude_ccrv2_port";
 pub const CLAUDE_CCRV1_DEFAULT_PORT: u16 = 8586;
 pub const CLAUDE_CCRV2_DEFAULT_PORT: u16 = 8587;
 
+/// Chain-trigger webhook listener configuration keys
+pub const WEBHOOK_SERVER_ENABLED: &str = "webhook_server_enabled";
+pub const WEBHOOK_SERVER_BIND_ADDRESS: &str = "webhook_server_bind_address";
+pub const WEBHOOK_SERVER_PORT: &str = "webhook_server_port";
+
+/// Webhook listener defaults: disabled, loopback only
+pub const WEBHOOK_SERVER_DEFAULT_BIND_ADDRESS: &str = "127.0.0.1";
+pub const WEBHOOK_SERVER_DEFAULT_PORT: u16 = 8588;
+
 /// All recognized config keys for validation purposes.
 pub const KNOWN_CONFIG_KEYS: &[&str] = &[
     "llm_orchestrator_native_tools",
@@ -63,6 +97,13 @@ pub const KNOWN_CONFIG_KEYS: &[&str] = &[
     LLM_FEATURE_SEMANTIC_OPS,
     LLM_FEATURE_ORCHESTRATOR,
     LLM_FEATURE_DOC_HELPER,
+    LLM_ORCHESTRATOR_MAX_TOKENS,
+    LLM_ORCHESTRATOR_TOOL_MODE,
+    LLM_ORCHESTRATOR_THINKING,
+    LLM_ORCHESTRATOR_EFFORT,
+    LLM_ORCHESTRATOR_CONTEXT_BUDGET,
+    LLM_ORCHESTRATOR_APPROVAL_GATE,
+    LLM_FEATURE_CONNECTOR_AUTHOR,
     TRAFFIC_PARSER_BODY_LIMIT_KB,
     PRAXIS_AGENT_SETTINGS,
     PRAXIS_AGENT_SYSTEM_PROMPT,
@@ -75,6 +116,9 @@ pub const KNOWN_CONFIG_KEYS: &[&str] = &[
     CLAUDE_CCRV1_PORT,
     CLAUDE_CCRV2_ENABLED,
     CLAUDE_CCRV2_PORT,
+    WEBHOOK_SERVER_ENABLED,
+    WEBHOOK_SERVER_BIND_ADDRESS,
+    WEBHOOK_SERVER_PORT,
 ];
 
 /// A model definition stored in config
@@ -209,6 +253,12 @@ impl ServiceConfig {
             .and_then(|model_ref| self.find_model_definition(model_ref))
     }
 
+    /// Get the model definition assigned to the connector author feature
+    pub fn get_connector_author_model_def(&self) -> Option<ModelDefinition> {
+        self.get(LLM_FEATURE_CONNECTOR_AUTHOR)
+            .and_then(|model_ref| self.find_model_definition(model_ref))
+    }
+
     /// Get Praxis agent settings from config.
     pub fn get_praxis_agent_settings(&self) -> Option<PraxisAgentSettings> {
         self.get(PRAXIS_AGENT_SETTINGS)
@@ -299,5 +349,23 @@ impl ServiceConfig {
         self.get(CLAUDE_CCRV2_PORT)
             .and_then(|s| s.parse().ok())
             .unwrap_or(CLAUDE_CCRV2_DEFAULT_PORT)
+    }
+
+    pub fn is_webhook_server_enabled(&self) -> bool {
+        self.get_bool(WEBHOOK_SERVER_ENABLED, false)
+    }
+
+    pub fn get_webhook_server_bind_address(&self) -> String {
+        self.get(WEBHOOK_SERVER_BIND_ADDRESS)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(WEBHOOK_SERVER_DEFAULT_BIND_ADDRESS)
+            .to_string()
+    }
+
+    pub fn get_webhook_server_port(&self) -> u16 {
+        self.get(WEBHOOK_SERVER_PORT)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(WEBHOOK_SERVER_DEFAULT_PORT)
     }
 }

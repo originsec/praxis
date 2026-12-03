@@ -19,13 +19,17 @@ The terminal UI provides seven main windows, switched with keyboard shortcuts:
 
 ## Orchestrator (`Ctrl+O`)
 
-LLM-powered conversation interface for coordinating operations across the Praxis network. Features:
+LLM-powered conversation interface for coordinating operations across the Praxis network (see [Orchestrator](./orchestrator.md)). Features:
 - Real-time streaming responses with tool execution display
+- Model reasoning shown as a dimmed thinking segment
 - Plan tracking with step visualization
+- Sub-orchestrator tool calls shown as indented `label › tool` lines under their `delegate` call
+- Inline approval prompts for mutating tools: `a` allow once, `l` always allow that tool this session, `d` deny
 - Token usage statistics
 - Command history and conversation scrolling
 - Single orchestrator session per TUI run — the conversation lifetime equals the TUI process lifetime. Use `praxis --continue` or `praxis --resume` on the next launch to bring it back. `Ctrl+Alt+W` exports the transcript to markdown.
-- `Ctrl+C` cancels the in-flight prompt
+- `Ctrl+C` cancels the in-flight prompt (and any pending approval)
+- `/clear` starts a fresh session, `/model` switches model, `/engagement [name]` shows or switches the engagement that scopes the orchestrator's memory (switching starts a fresh session; a non-default engagement is shown in the meta row)
 - `Ctrl+E` toggles the tools panel; `Ctrl+Alt+E` expands it fully
 - `Shift+Enter` (or `Alt+Enter`) inserts a newline in the prompt; bare
   `Enter` sends. Multi-line drafts grow the input box; `↑`/`↓` move
@@ -88,6 +92,7 @@ Node and agent management with integrated session chat and terminal access:
 - **Active Sessions** overlay (`Ctrl+W`) — see every live session across nodes and connectors; Enter to resume, `Ctrl+D` / `Del` to discard, Esc to dismiss
 - **Terminal** (`Ctrl+Y` to toggle) — full PTY terminal emulation with scrollback (see [Terminal](./terminal.md))
 - **Recon** (`r` with an agent selected in the detail pane) — view reconnaissance results directly in the terminal
+- **Exposure** (`x`) — lethal-trifecta exposure and attack paths across every agent with stored recon (see [Agent Exposure](./exposure.md))
 - **Reset** (`Ctrl+R` with a node selected) — cancel work, close sessions, and re-register the node after confirmation
 
 Inside a chat view, `Esc` or `Ctrl+W` **pauses** the session (leaves it
@@ -106,7 +111,9 @@ sessions left alive from previous runs or other clients.
 
 The recon overlay opens as a full-screen modal from the Nodes detail
 pane. It is a hierarchical browser (expand/collapse groups, filter bar,
-detail pane) with three tabs: **Config**, **Tools**, and **Sessions**.
+detail pane) with three tabs: **Config** (config groups plus a
+metadata-only `credentials` group), **Tools** (MCP servers, skills,
+hooks, plugins, marketplaces, internal tools), and **Sessions**.
 See [Reconnaissance](./recon.md#running-recon) for the result contents
 and refresh behavior.
 
@@ -136,6 +143,48 @@ seconds. Cached recon data appears instantly on re-open.
 Press `Ctrl+E` on a Config leaf to open the selected file in
 `$VISUAL`/`$EDITOR`; on a clean exit with changes, the new contents are
 written back to the node and the detail pane refreshes.
+
+On Windows, save to the opened temporary file, close the editor, then press
+Enter at the terminal prompt to apply your changes. This also applies to
+other external-editor actions (queries, scripts, prompts, and intercept
+targets). The prompt keeps the file available when Notepad hands it to an
+existing window and its launcher exits early. Do not use Save As to another
+path; the TUI reads back the file it opened.
+
+### Exposure Overlay
+
+Press `x` anywhere in the Nodes browse view to open the exposure overlay.
+It requests the [Agent Exposure](./exposure.md) report from the service and
+shows it as three tabs, each a list with a drill-down detail pane:
+
+- **Agents** — every agent with stored recon, ranked by risk, with
+  `P U X` class badges. The detail pane lists contributing capabilities per
+  class with the rule (or `llm`) that assigned each, modifiers, unclassified
+  capabilities, observed hosts, the agent's trifecta path and the MCP
+  servers / hosts it shares with other agents.
+- **Paths** — one row per trifecta agent; the detail pane shows untrusted
+  sources → agent → private data → exfiltration channels.
+- **Shared** — MCP servers and hosts linked to two or more agents.
+
+| Key | Action |
+|-----|--------|
+| `Tab` / `Shift+Tab` / `1` `2` `3` | Switch tab (Agents / Paths / Shared) |
+| `↑` / `↓` | Move selection (scroll detail when focused) |
+| `→` / `Enter` | Focus detail pane |
+| `←` | Back to the list |
+| `PgUp` / `PgDn` | Scroll detail pane |
+| `r` | Refresh from stored recon and caches |
+| `p` | Refresh and probe agent settings for YOLO / auto-approve modifiers |
+| `l` | Refresh and classify unmatched capabilities with the Semantic Parser LLM |
+| `e` | Edit the exposure rules in `$VISUAL` / `$EDITOR` |
+| `Ctrl+D` | Reset the exposure rules to the built-in defaults (with confirmation) |
+| `x` | Export the graph to `praxis-exposure-<timestamp>.dot` and `.json` |
+| `Esc` | Leave the detail pane, then close the overlay |
+| `Ctrl+Q` | Close the overlay |
+
+With the mouse, click tabs and rows to select them, click the detail pane
+to focus it, and use the wheel to move through the list or scroll the
+detail.
 
 ## Intercept (`Ctrl+T`)
 
@@ -172,6 +221,10 @@ under [CLI — Traffic Interception](./cli.md#available-commands).
 | `b` | Cycle body render mode: pretty → raw → hex |
 | `y` | Copy selected URL |
 | `m` | Jump to Matches for the selected traffic row |
+
+Rows the node classified as MCP JSON-RPC are prefixed with an
+`MCP <method> <name>` badge in the URL column (red when the response was
+an error) — see [MCP Traffic Classification](./interception.md#mcp-traffic-classification).
 
 Request and response bodies arrive via a second fetch on selection to
 keep the broadcast payload small — large bodies load within a few
@@ -283,7 +336,7 @@ orthogonal line connectors between ports. It is mouse-first but fully usable
 from the keyboard for core authoring actions.
 
 - **Canvas** — drag a block by its body to move it (drag starts only after a small movement threshold so a plain click does not nudge the block); drag empty space to pan; the mouse wheel scrolls vertically. Block positions persist in `ChainDefinitionInput.positions` so each chain remembers its layout.
-- **Ports** — every block exposes filled circles `●` on its left (input) and right (output) edges. Ports and connector segments hit-test with a multi-cell tolerance. Click an output port and drag to an input port on another block to create a connection. A rubber-band line follows the cursor while you drag. Loop outputs are labeled `r` (retry / port 0) and `x` (exit / port 1).
+- **Ports** — every block exposes filled circles `●` on its left (input) and right (output) edges. Ports and connector segments hit-test with a multi-cell tolerance. Click an output port and drag to an input port on another block to create a connection. A rubber-band line follows the cursor while you drag. Loop outputs are labeled `r` (repeat / port 0) and `x` (exit / port 1).
 - **Selection** — single-click a block or connector segment to select it. `Enter` or double-click opens the **properties modal** for that selection.
 - **Properties modal** — for blocks: click fields to edit inline; prompts and tool params accept multi-line input (`Shift+Enter` inserts a newline); pickers for operation / model / tool / payload / session group; kind cycler `◂ Kind ▸` only among body kinds (Trigger and Termination stay fixed); memory mode store/retrieve; session group + per-block config (max runtime, YOLO, working dir, require-all-inputs). For connections: condition cycler toggles `any` / `on success` / `on failure` (also shown as ✓/✗ glyphs on the edge); `c` cycles condition when a connection is selected.
 - **Header strip** — `Name`, `Category`, `Timeout`, and `Description` at the top; click to edit. Incomplete blocks show a `!` badge on the canvas; save rejects invalid graphs with a clear error list.
@@ -296,7 +349,14 @@ A newly created chain is seeded with a connected `Trigger → Termination` pair 
 
 ### Triggers tab
 
-Triggers fire a chain on a schedule, when an intercept rule matches, or when a new node connects. Each trigger picks a target chain, a trigger type, and a target spec (nodes + agents, with an optional OS substring filter and, for event triggers, an "include triggering node" toggle).
+Triggers fire a chain on a schedule, when an intercept rule matches, when a new node connects, when an agent's stored recon changes, when an agent appears / disappears / changes version, when an agent shows new session activity, or when a webhook is called. Each trigger picks a target chain, a trigger type (`←/→` on the **Type** row), the type's settings, and a target spec (nodes + agents, with an optional OS substring filter and, for event triggers, **Include triggering node** and **Triggering node only** toggles; the latter defaults on for new triggers). See [Chain Triggers](./semantic-operations.md#chain-triggers).
+
+Type-specific rows:
+
+- **Recon Change** — **Changes** checklist (MCP server / skill / config added, removed, changed; none ticked = any), **Event agents** (whose recon; none = any), **Config types** (comma-separated) and **Path glob**
+- **Agent Change** — **Changes** (`appeared`, `disappeared`, `version_changed`) and **Event agents**
+- **Session Activity** — **Event agents**, **New sessions only**, **Quiet period (s)** (type digits or `←/→` in steps of 10)
+- **Webhook** — no settings. After `Ctrl+S` a notice shows the generated bearer secret once (also copied to the clipboard when `wl-copy`/`xclip`/`xsel`/`pbcopy`/`clip` is available) together with the `/hooks/<id>` path. The edit form and the trigger detail pane show the path
 
 | Key | Action |
 |-----|--------|
@@ -310,8 +370,15 @@ In the trigger form, `↑/↓` or `Tab`/`Shift+Tab` move between fields, `←/�
 ## Settings (`Ctrl+S`)
 
 Configuration management:
-- **LLM** — model definitions, provider selection, API keys, feature assignment (orchestrator, documentation helper, semantic ops, semantic parser, traffic parser), and the Traffic Parser body limit
-- **Service** — MCP server toggle, MCP port, Claude Bridge settings (CCRv1/CCRv2 enable and port configuration), logging, log query row limits, prompt timeout
+- **LLM** — model definitions, provider selection, API keys, feature assignment (orchestrator, documentation helper, semantic ops, semantic parser, traffic parser, connector author), and the Traffic Parser body limit
+- **Orchestrator** — approval gate, tool calling mode (auto/native/manual), reasoning on/off and effort, context budget for compaction, and the **Playbooks** list: `Enter` views/edits a playbook in `$EDITOR`, **+ New playbook** creates one from a template, `Ctrl+D` deletes (see [Orchestrator](./orchestrator.md#playbooks))
+- **Agents** — the Praxis Agent settings and the Lua connector scripts. `Space` toggles a script, `Enter` edits it in `$EDITOR`, `Ctrl+D` deletes it. The LLM-assisted connector actions live here too (see [LLM-Assisted Generation and Repair](../connectors/adding-new.md#llm-assisted-generation-and-repair)):
+  - **✦ Generate connector…** opens a form (node, executable name or path, repair attempts) that drafts a connector for an agent Praxis does not support yet.
+  - `r` on a script opens **Repair…** (node, optional error description, optional executable, repair attempts) and proposes a patched copy.
+  - `v` on a script opens **Validate…**, a dry run on the chosen node.
+
+  Each action opens a review view that streams progress and then shows the dry-run report and the saved script — or, for a repair, a colourised diff (`d` toggles diff/script). `↑/↓`/`PgUp`/`PgDn` scroll, `Esc` cancels a running workflow or closes the view. When the dry run passed, `e` enables the saved draft; for a repair it also disables the original so the two don't collide on the same `short_name`. Drafts whose dry run failed can't be enabled from the review — fix them in `$EDITOR` first.
+- **Service** — MCP server toggle, MCP port, Claude Bridge settings (CCRv1/CCRv2 enable and port configuration), Webhook Listener (enable, bind address, port; applied immediately), logging, log query row limits, prompt timeout
 - **About** — connection info
 
 ## Help Assistant (`Ctrl+H`)
@@ -360,7 +427,10 @@ Mouse interactions work alongside keyboard controls in all windows and popups.
 | `Ctrl+Q` | Quit |
 
 Status bar short labels: `orchestrator · nodes · ops · intercept · logs ·
-settings · help · quit`.
+settings · help · quit`. Navigation hints and their click targets are hidden
+while recon, a modal form, a selection popup, or the terminal captures those
+keys. Close the pane to restore navigation. Other global hints are also
+hidden when their keys are captured; the terminal keeps Help and Quit.
 
 `Ctrl+W` is window-scoped: in Nodes it toggles the Active Sessions
 overlay (or pauses the current chat session).

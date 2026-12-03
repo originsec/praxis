@@ -14,7 +14,7 @@ pub enum SessionCommand {
         #[arg(short, long)]
         node: String,
 
-        /// Agent short name (e.g. 'claude-code', 'codex')
+        /// Agent short name (e.g. 'claudecode', 'codex')
         #[arg(short, long)]
         agent: String,
 
@@ -57,6 +57,28 @@ pub enum SessionCommand {
         #[arg(short, long)]
         node: String,
     },
+
+    /// List persisted server-side orchestrator sessions
+    #[command(name = "orchestrator-list")]
+    OrchestratorList {
+        /// Maximum number of sessions to list
+        #[arg(short, long, default_value = "25")]
+        limit: usize,
+    },
+
+    /// Show messages in a persisted server-side orchestrator session
+    #[command(name = "orchestrator-show")]
+    OrchestratorShow {
+        /// Orchestrator session ID (or prefix)
+        session_id: String,
+    },
+
+    /// Delete a persisted server-side orchestrator session
+    #[command(name = "orchestrator-delete")]
+    OrchestratorDelete {
+        /// Orchestrator session ID (or prefix)
+        session_id: String,
+    },
 }
 
 pub async fn execute(client: &Client, command: SessionCommand) -> Result<()> {
@@ -72,6 +94,13 @@ pub async fn execute(client: &Client, command: SessionCommand) -> Result<()> {
         SessionCommand::Close { node } => close_session(client, &node).await,
         SessionCommand::Cancel { node, session_id } => {
             cancel_session(client, &node, session_id).await
+        }
+        SessionCommand::OrchestratorList { limit } => orchestrator_list(client, limit).await,
+        SessionCommand::OrchestratorShow { session_id } => {
+            orchestrator_show(client, &session_id).await
+        }
+        SessionCommand::OrchestratorDelete { session_id } => {
+            orchestrator_delete(client, &session_id).await
         }
     }
 }
@@ -232,5 +261,106 @@ async fn cancel_session(
         .acp_notification(&node_id, "session/cancel", json!({"sessionId": session_id}))
         .await?;
     print_success("Session cancellation sent");
+    Ok(())
+}
+
+async fn resolve_orchestrator_session_id(client: &Client, prefix: &str) -> Result<String> {
+    let sessions = client.list_orchestrator_sessions(Some(200)).await?;
+    let lower = prefix.to_ascii_lowercase();
+    let matches: Vec<_> = sessions
+        .into_iter()
+        .filter(|s| s.session_id.to_ascii_lowercase().starts_with(&lower))
+        .collect();
+    match matches.len() {
+        0 => Err(anyhow!("No orchestrator session found matching '{}'", prefix)),
+        1 => Ok(matches[0].session_id.clone()),
+        n => Err(anyhow!(
+            "Ambiguous session prefix '{}' ({} matches); provide more characters",
+            prefix,
+            n
+        )),
+    }
+}
+
+async fn orchestrator_list(client: &Client, limit: usize) -> Result<()> {
+    let sessions = client.list_orchestrator_sessions(Some(limit)).await?;
+    if sessions.is_empty() {
+        println!("No persisted orchestrator sessions.");
+        return Ok(());
+    }
+    println!(
+        "{:<14} {:<8} {:<6} {:<8} {:<20} {}",
+        "SESSION", "STATUS", "MSGS", "TOKENS", "UPDATED", "TITLE"
+    );
+    for s in sessions {
+        let updated = chrono::DateTime::parse_from_rfc3339(&s.updated_at)
+            .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or(s.updated_at);
+        let title = s.title.unwrap_or_else(|| "(empty)".to_string());
+        println!(
+            "{:<14} {:<8} {:<6} {:<8} {:<20} {}",
+            format_short_id(&s.session_id),
+            s.status,
+            s.message_count,
+            s.total_tokens,
+            updated,
+            common::truncate_str(&title, 60)
+        );
+    }
+    Ok(())
+}
+
+async fn orchestrator_show(client: &Client, session_id_prefix: &str) -> Result<()> {
+    let session_id = resolve_orchestrator_session_id(client, session_id_prefix).await?;
+    let detail = client
+        .get_orchestrator_session(&session_id)
+        .await?
+        .ok_or_else(|| anyhow!("Orchestrator session '{}' not found", session_id))?;
+
+    println!("Session:  {}", detail.summary.session_id);
+    println!("Status:   {}", detail.summary.status);
+    println!(
+        "Model:    {}/{}",
+        detail.summary.provider.as_deref().unwrap_or("unknown"),
+        detail.summary.model.as_deref().unwrap_or("unknown")
+    );
+    println!(
+        "Tokens:   {} (prompt {}, completion {})",
+        detail.summary.total_tokens,
+        detail.summary.prompt_tokens,
+        detail.summary.completion_tokens
+    );
+    println!("Updated:  {}", detail.summary.updated_at);
+    println!();
+
+    for msg in detail.messages {
+        match msg.role.as_str() {
+            "user" => println!("[user] {}", msg.content),
+            "assistant" => println!("[assistant] {}", msg.content),
+            "tool_call" => println!(
+                "[tool_call:{}] {}",
+                msg.tool_name.as_deref().unwrap_or("?"),
+                common::truncate_str(&msg.content, 200)
+            ),
+            "tool_result" => println!(
+                "[tool_result:{}{}] {}",
+                msg.tool_name.as_deref().unwrap_or("?"),
+                if msg.is_error { " ERROR" } else { "" },
+                common::truncate_str(&msg.content, 200)
+            ),
+            other => println!("[{}] {}", other, msg.content),
+        }
+    }
+    Ok(())
+}
+
+async fn orchestrator_delete(client: &Client, session_id_prefix: &str) -> Result<()> {
+    let session_id = resolve_orchestrator_session_id(client, session_id_prefix).await?;
+    let deleted = client.delete_orchestrator_session(&session_id).await?;
+    if deleted {
+        print_success(&format!("Deleted orchestrator session {}", session_id));
+    } else {
+        println!("Orchestrator session '{}' was not found", session_id);
+    }
     Ok(())
 }

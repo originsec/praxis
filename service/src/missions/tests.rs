@@ -25,7 +25,7 @@ impl Fixture {
         let config = ServiceConfig::new(database.clone()).await.unwrap();
         let manager = Arc::new(MissionManager::new(
             database.clone(),
-            Arc::new(OrchestratorManager::new()),
+            Arc::new(OrchestratorManager::new(database.clone())),
             Arc::new(RwLock::new(config)),
         ));
         Self {

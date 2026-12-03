@@ -112,7 +112,9 @@ fn parse_manual_tool_call_with(
         //
         // Find the start of the JSON object.
         //
-        let json_start = text[after_fence..].find('{').map(|i| after_fence + i)?;
+        let Some(json_start) = text[after_fence..].find('{').map(|i| after_fence + i) else {
+            continue;
+        };
 
         //
         // Use brace counting to find the end.
@@ -677,5 +679,13 @@ Done requesting."#;
         let (calls, remaining) = parse_manual_tool_calls("No tools here.");
         assert!(calls.is_empty());
         assert_eq!(remaining, "No tools here.");
+    }
+
+    #[test]
+    fn test_parse_plain_json_tool_call_followed_by_code_fence() {
+        let text = "{\"tool\": \"node_list\", \"args\": {}}\n```\nplain output\n```";
+        let (calls, _) = parse_manual_tool_calls(text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "node_list");
     }
 }

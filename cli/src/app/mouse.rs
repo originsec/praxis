@@ -76,6 +76,10 @@ impl App {
                 | MouseAction::ReconTreeRow { .. }
                 | MouseAction::ReconTreeChevron { .. }
                 | MouseAction::ReconFilterBar
+                | MouseAction::ExposureTab(_)
+                | MouseAction::ExposureRow(_)
+                | MouseAction::ExposureDetail
+                | MouseAction::ExposureHint(_)
         )
     }
 
@@ -321,8 +325,14 @@ impl App {
                     .unwrap_or(false);
                 if !is_streaming {
                     let click_offset = mouse.column.saturating_sub(text_start) as usize;
-                    let len = self.orchestrator.input.len();
-                    self.orchestrator.cursor_pos = click_offset.min(len);
+                    let byte_pos = self
+                        .orchestrator
+                        .input
+                        .char_indices()
+                        .nth(click_offset)
+                        .map(|(i, _)| i)
+                        .unwrap_or(self.orchestrator.input.len());
+                    self.orchestrator.cursor_pos = byte_pos;
                 }
                 true
             }
@@ -464,6 +474,7 @@ impl App {
                     }
                 }
             }
+            NodesHintAction::Exposure => self.open_exposure(),
             NodesHintAction::Reset => self.confirm_reset_node(),
             NodesHintAction::Remove => self.confirm_delete_node(),
             NodesHintAction::AddRemote => {

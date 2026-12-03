@@ -1,7 +1,7 @@
 use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::{ScheduleSpec, TargetSpec, TriggerConfig};
+use crate::{AgentChangeKind, ReconChangeKind, ScheduleSpec, TargetSpec, TriggerConfig};
 
 //
 // Tool parameter types for MCP server operations.
@@ -23,7 +23,7 @@ pub struct SessionCreateParams {
     pub node: String,
 
     #[schemars(
-        description = "Agent short name (e.g. 'claude-code', 'codex'). ACP sessions are per-agent; each session is bound to the agent it was created with."
+        description = "Agent short name (e.g. 'claudecode', 'codex'). ACP sessions are per-agent; each session is bound to the agent it was created with."
     )]
     pub agent: String,
 
@@ -85,7 +85,7 @@ pub struct ReconListParams {
     pub agent: String,
 
     #[schemars(
-        description = "Section to list: all, sessions, tools, projects, configs (default: all)"
+        description = "Section to list: all, sessions, tools, projects, configs, hooks, plugins, credentials, memory, instructions (default: all)"
     )]
     pub section: Option<String>,
 }
@@ -320,6 +320,59 @@ pub enum TriggerConfigParams {
         rule_id: i64,
     },
     NewNode,
+    ReconChange {
+        #[schemars(
+            description = "Only fire for recon changes of these agent short names (empty = any agent)"
+        )]
+        #[serde(default)]
+        agent_short_names: Vec<String>,
+
+        #[schemars(
+            description = "Change kinds that fire the trigger (empty = any): mcp_server_added, mcp_server_removed, skill_added, skill_removed, config_added, config_removed, config_changed"
+        )]
+        #[serde(default)]
+        kinds: Vec<ReconChangeKind>,
+
+        #[schemars(
+            description = "Config changes only: config_type values to match, e.g. 'settings' (also matches project-scoped 'settings:/path'). Empty = any"
+        )]
+        #[serde(default)]
+        config_types: Vec<String>,
+
+        #[schemars(
+            description = "Config changes only: glob matched against the config file path, e.g. '**/.claude/settings.json'"
+        )]
+        path_glob: Option<String>,
+    },
+    AgentChange {
+        #[schemars(description = "Only fire for these agent short names (empty = any agent)")]
+        #[serde(default)]
+        agent_short_names: Vec<String>,
+
+        #[schemars(
+            description = "Event kinds that fire the trigger (empty = any): appeared, disappeared, version_changed"
+        )]
+        #[serde(default)]
+        kinds: Vec<AgentChangeKind>,
+    },
+    SessionActivity {
+        #[schemars(description = "Only fire for these agent short names (empty = any agent)")]
+        #[serde(default)]
+        agent_short_names: Vec<String>,
+
+        #[schemars(
+            description = "Fire only for sessions that are new since the previous probe (default false = new or updated)"
+        )]
+        #[serde(default)]
+        new_sessions_only: bool,
+
+        #[schemars(
+            description = "Seconds a session must stay idle before the trigger fires (0 = fire on first observation). Resolution is the ~30s probe cycle"
+        )]
+        #[serde(default)]
+        quiet_period_secs: u64,
+    },
+    Webhook,
 }
 
 impl TryFrom<TriggerConfigParams> for TriggerConfig {
@@ -338,6 +391,38 @@ impl TryFrom<TriggerConfigParams> for TriggerConfig {
                 Ok(Self::InterceptMatch { rule_id })
             }
             TriggerConfigParams::NewNode => Ok(Self::NewNode),
+            TriggerConfigParams::ReconChange {
+                agent_short_names,
+                kinds,
+                config_types,
+                path_glob,
+            } => {
+                let config = Self::ReconChange {
+                    agent_short_names,
+                    kinds,
+                    config_types,
+                    path_glob: path_glob.filter(|g| !g.trim().is_empty()),
+                };
+                config.validate()?;
+                Ok(config)
+            }
+            TriggerConfigParams::AgentChange {
+                agent_short_names,
+                kinds,
+            } => Ok(Self::AgentChange {
+                agent_short_names,
+                kinds,
+            }),
+            TriggerConfigParams::SessionActivity {
+                agent_short_names,
+                new_sessions_only,
+                quiet_period_secs,
+            } => Ok(Self::SessionActivity {
+                agent_short_names,
+                new_sessions_only,
+                quiet_period_secs,
+            }),
+            TriggerConfigParams::Webhook => Ok(Self::Webhook),
         }
     }
 }
@@ -362,6 +447,12 @@ pub struct TriggerTargetParams {
     )]
     #[serde(default)]
     pub include_triggering_node: bool,
+
+    #[schemars(
+        description = "For event triggers (new_node, recon_change, agent_change, session_activity, intercept_match), run only on the node that caused the event"
+    )]
+    #[serde(default)]
+    pub triggering_node_only: bool,
 }
 
 impl From<TriggerTargetParams> for TargetSpec {
@@ -371,6 +462,7 @@ impl From<TriggerTargetParams> for TargetSpec {
             os_filter: value.os_filter,
             agent_short_names: value.agent_short_names,
             include_triggering_node: value.include_triggering_node,
+            triggering_node_only: value.triggering_node_only,
         }
     }
 }
@@ -381,13 +473,27 @@ pub struct TriggerCreateParams {
     pub chain: String,
 
     #[schemars(
-        description = "Trigger configuration. Use {\"type\":\"new_node\"} to fire whenever a node registers."
+        description = "Trigger configuration, tagged by type: scheduled, intercept_match, new_node, recon_change, agent_change, session_activity, webhook. Use {\"type\":\"new_node\"} to fire whenever a node registers."
     )]
     pub trigger: TriggerConfigParams,
 
     #[schemars(description = "Nodes and agents that should execute the chain")]
     #[serde(default)]
     pub target: TriggerTargetParams,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlaybookNameParams {
+    #[schemars(description = "Playbook name (as returned by playbook_list)")]
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlaybookSaveParams {
+    #[schemars(
+        description = "Full SKILL.md document: YAML frontmatter with `name` (lowercase letters, digits, hyphens; max 64) and `description` (max 1024 chars, say what it does and when to use it), then Markdown instructions. Replaces any playbook with the same name."
+    )]
+    pub content: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -403,6 +509,105 @@ pub struct TriggerToggleParams {
 
     #[schemars(description = "Whether the trigger should be active")]
     pub enabled: bool,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ExposureSummaryParams {
+    #[schemars(
+        description = "Ask the Semantic Parser LLM to classify capabilities no exposure rule matched. Verdicts are cached; requires a configured Semantic Parser LLM."
+    )]
+    #[serde(default)]
+    pub llm: bool,
+
+    #[schemars(
+        description = "Read agent settings files on online nodes to detect YOLO / auto-approve modifiers. Results are cached and reused by later reports."
+    )]
+    #[serde(default)]
+    pub probe_configs: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExposureAgentParams {
+    #[schemars(description = "Node ID prefix")]
+    pub node: String,
+
+    #[schemars(description = "Agent short name, e.g. 'claudecode'")]
+    pub agent: String,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ExposurePathsParams {
+    #[schemars(
+        description = "Only return trifecta paths at or above this risk: low, medium, high or critical (default: all)"
+    )]
+    pub min_risk: Option<String>,
+
+    #[schemars(
+        description = "Include MCP servers and hosts shared by two or more agents (default: true)"
+    )]
+    pub include_shared: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExposureExportParams {
+    #[schemars(description = "Export format: 'dot' (Graphviz) or 'json' (full report)")]
+    pub format: String,
+}
+
+//
+// Connector authoring (LLM-assisted generate / repair / validate).
+//
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConnectorGenerateParams {
+    #[schemars(description = "Node ID prefix of the node where the agent is installed")]
+    pub node: String,
+
+    #[schemars(
+        description = "Agent executable name (searched on PATH and common user bin directories) or absolute path"
+    )]
+    pub executable: String,
+
+    #[schemars(description = "Maximum repair attempts after a failed dry run (default 2, max 5)")]
+    pub max_repairs: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConnectorRepairParams {
+    #[schemars(description = "Node ID prefix of the node where the connector fails")]
+    pub node: String,
+
+    #[schemars(
+        description = "Agent script id, unique id prefix, or script name (Settings > Agents)"
+    )]
+    pub script: String,
+
+    #[schemars(
+        description = "Optional description of the failure. Without it, a repair is only proposed when a dry run on the node shows the connector failing or recon regressing to empty."
+    )]
+    pub error: Option<String>,
+
+    #[schemars(
+        description = "Optional executable name or path to probe; defaults to the path the connector's fingerprint found"
+    )]
+    pub executable: Option<String>,
+
+    #[schemars(description = "Maximum repair attempts after a failed dry run (default 2, max 5)")]
+    pub max_repairs: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConnectorValidateParams {
+    #[schemars(description = "Node ID prefix to run the dry run on")]
+    pub node: String,
+
+    #[schemars(description = "Agent script id, unique id prefix, or script name to validate")]
+    pub script: Option<String>,
+
+    #[schemars(
+        description = "Raw Lua connector source to validate instead of a saved script (always sandboxed)"
+    )]
+    pub script_content: Option<String>,
 }
 
 #[cfg(test)]

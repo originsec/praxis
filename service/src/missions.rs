@@ -13,7 +13,7 @@ use tokio::sync::RwLock;
 
 use crate::config::ServiceConfig;
 use crate::database::{Database, missions::MissionRecord};
-use crate::orchestrator::{self, OrchestratorManager, engine};
+use crate::orchestrator::{self, OrchestratorManager, mission_engine as engine};
 
 struct Control {
     pause: AtomicBool,

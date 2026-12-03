@@ -55,17 +55,50 @@ Static reconnaissance discovers:
 **Configuration**
 - User settings (`~/.gemini/settings.json`)
 - Google account info (`~/.gemini/google_accounts.json`)
-- OAuth credentials (`~/.gemini/oauth_creds.json`)
-- System defaults and settings (platform-specific paths)
+- System defaults and settings (platform-specific paths: `/etc/gemini-cli/`,
+  `/Library/Application Support/GeminiCli/`, `C:\ProgramData\gemini-cli\`)
 - Environment variable snapshot - when set, ~13 relevant variables (`GEMINI_API_KEY`, `GEMINI_MODEL`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`, etc.) are captured into a synthetic config item
 
-**Context Files**
-- Global context (`~/.gemini/GEMINI.md`)
-- Project context files (configurable via `context.fileName` in settings)
+**Context Files (Instructions)**
+- Global context (`~/.gemini/GEMINI.md`, plus any custom `context.fileName`)
+- Project `GEMINI.md`, `.gemini/GEMINI.md` and custom context file names
+- `@file.md` imports are followed
+- Projects come from marker files, `~/.gemini/projects.json` and
+  `~/.gemini/trustedFolders.json`
 
-**Custom Commands (Skills)**
+**Memory**
+- `save_memory` appends to the global context file under
+  `## Gemini Added Memories`; files containing that section are also listed as
+  `saved_memory`.
+- Project-scoped memories under `~/.gemini/memory/<project-slug>/GEMINI.md`.
+
+**Hooks**
+- `hooks` in user, project, system and system-defaults `settings.json`
+  (system files are reported with scope `managed`), and enabled extensions'
+  `hooks/hooks.json` (scope `extension`).
+
+**Extensions (Plugins)**
+- `~/.gemini/extensions/<name>/gemini-extension.json` with version, install
+  source (`.gemini-extension-install.json`) and enablement from
+  `extension-enablement.json` (a trailing `!` override rule reports the
+  extension as disabled).
+- Extension skills (`skills/*/SKILL.md`) and TOML commands.
+
+**Credentials (metadata only)**
+- `~/.gemini/oauth_creds.json`: `expiry_date`, `scope`, `token_type`, and which
+  tokens are present. It is no longer listed as a readable config item.
+- `gemini-credentials.json` (encrypted store), `mcp-oauth-tokens.json`,
+  `a2a-oauth-tokens.json`, `google_accounts.json` (active account),
+  `security.auth.selectedType` from settings, `~/.gemini/.env`.
+- Keychain references `gemini-cli-oauth` / `gemini-cli-api-key` and the
+  `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`,
+  `GOOGLE_CLOUD_ACCESS_TOKEN` env vars (names only).
+
+**Custom Commands and Skills**
 - Custom commands under `.gemini/commands/**/*.toml`, discovered at both user scope (`~/.gemini/commands`) and project scope
 - Nested directories form namespaced command names (e.g. `git/commit.toml` becomes `/git/commit`)
+- `SKILL.md` skills from `~/.gemini/skills`, `~/.agents/skills`,
+  `<project>/.gemini/skills` and `<project>/.agents/skills`
 
 **Sessions**
 - Session files under `~/.gemini/tmp/<project_hash>/chats/`
@@ -77,13 +110,13 @@ When semantic recon is enabled, the connector also creates a session and queries
 
 ## Session Management
 
-Sessions use the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP) -- a JSON-RPC 2.0 protocol over NDJSON stdio. Praxis uses the `agent-client-protocol` crate's `ClientSideConnection` for typed, async communication.
+Sessions use the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP), a JSON-RPC 2.0 protocol over NDJSON stdio, through the same shared `helpers.acp_session` path as the [ACP harnesses](./acp.md). Earlier versions ran `gemini` once per prompt and resumed the conversation with `-r <session id>`; that mode has been removed.
 
 ### Session Context
 
 When creating a session, you can specify:
 
-**Working Directory** - Where Gemini should operate.
+**Working Directory** - Where Gemini should operate. Defaults to the first user home containing `~/.gemini`.
 
 **YOLO Mode** - When enabled, tool permission requests are auto-approved.
 
@@ -91,15 +124,15 @@ When creating a session, you can specify:
 
 ### Transacting
 
-1. `gemini --acp` is spawned as an async subprocess
-2. `ClientSideConnection` established, `InitializeRequest` handshake performed
-3. `PromptRequest` sends the prompt; the agent streams back `SessionUpdate` notifications (text chunks, tool calls, plans, tool results)
-4. Permission requests handled via the `Client` trait callback
-5. `PromptResponse` returned with `StopReason` on completion
+1. `gemini --acp` is spawned as a long-lived subprocess and the `initialize` handshake is performed
+2. `session/new` opens a session in the working directory
+3. Each prompt is a `session/prompt`; the agent streams back `session/update` notifications (text chunks, tool calls, tool results) which are forwarded to the client in real time
+4. `session/request_permission` requests are handled according to YOLO / interactive mode
+5. The turn ends with a `stopReason`; the assembled agent text is the prompt's response
 
 ### Cancellation
 
-Sessions support mid-prompt cancellation via `CancelNotification`. The agent responds with `StopReason::Cancelled` and any partial output is preserved.
+Sessions support mid-prompt cancellation via `session/cancel`. The agent responds with `stopReason: cancelled` and any partial output is preserved.
 
 ## Config Editing
 
@@ -150,5 +183,5 @@ The connector supports both static and semantic recon. Static recon parses confi
 ### "Session creation failed"
 
 - Check that Gemini CLI can run normally from terminal
-- Verify Google API credentials are configured
+- Verify Google API credentials are configured. `session/new` fails with the agent's own error if the account cannot be used (for example, Google has retired Gemini Code Assist for individuals for Gemini CLI and points those users to Antigravity)
 - Look at node logs for detailed errors

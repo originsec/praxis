@@ -9,8 +9,9 @@ use crate::mcp::McpClient;
 use crate::{
     AgentFileType, AgentTool, ChainConnection, ChainDefinitionFull, ChainDefinitionInfo,
     ChainDefinitionInput, ChainElement, ChainExecutionUpdate, ChainTriggerInfo, ChainTriggerType,
-    ConfigItem, GrepFileEntry, McpServer, OperationDefinitionInfo, SemanticOpUpdate,
-    SemanticOperationSpec, SessionItem, SystemState, TargetSpec, TriggerConfig,
+    ConfigItem, CredentialItem, GrepFileEntry, HookItem, MarketplaceItem, McpServer,
+    OperationDefinitionInfo, PlaybookInfo, PluginItem, SemanticOpUpdate, SemanticOperationSpec,
+    SessionItem, SystemState, TargetSpec, TriggerConfig,
 };
 
 //
@@ -470,6 +471,10 @@ pub async fn get_info(client: &(impl McpClient + Sync), short_id: &str) -> Resul
 //
 
 pub async fn cancel(client: &(impl McpClient + Sync), short_id: &str) -> Result<OpCancelResult> {
+    client.request_semantic_op_list().await?;
+    client.request_chain_execution_list().await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
     let ops = client.get_operations().await;
     if let Some(op) = ops.iter().find(|op| op.operation_id.starts_with(short_id)) {
         client.cancel_semantic_op(op.operation_id.clone()).await?;
@@ -509,7 +514,23 @@ pub async fn list_tracked(client: &(impl McpClient + Sync)) -> Result<OpListResu
 
 //
 // Unified recon list — returns stored recon data for a specific section or all.
+// `memory` and `instructions` are views over config items (by config_type
+// group) so they stay readable through recon_config_read; `credentials` is
+// metadata only and has no readable file behind it.
 //
+
+pub const RECON_LIST_SECTIONS: &[&str] = &[
+    "all",
+    "configs",
+    "credentials",
+    "hooks",
+    "instructions",
+    "memory",
+    "plugins",
+    "projects",
+    "sessions",
+    "tools",
+];
 
 pub struct ReconListResult {
     pub sessions: Option<Vec<SessionItem>>,
@@ -518,6 +539,12 @@ pub struct ReconListResult {
     pub skills: Option<Vec<AgentTool>>,
     pub internal_tools: Option<Vec<AgentTool>>,
     pub configs: Option<Vec<ConfigItem>>,
+    pub hooks: Option<Vec<HookItem>>,
+    pub plugins: Option<Vec<PluginItem>>,
+    pub marketplaces: Option<Vec<MarketplaceItem>>,
+    pub credentials: Option<Vec<CredentialItem>>,
+    pub memory: Option<Vec<ConfigItem>>,
+    pub instructions: Option<Vec<ConfigItem>>,
 }
 
 pub async fn recon_list(
@@ -541,9 +568,40 @@ pub async fn recon_list(
             )
         })?;
 
+    if let Some(s) = section
+        && !RECON_LIST_SECTIONS.contains(&s)
+    {
+        return Err(anyhow!(
+            "Unknown recon section '{}'. Valid sections: {}",
+            s,
+            RECON_LIST_SECTIONS.join(", ")
+        ));
+    }
+
     let show_all = section.is_none() || section == Some("all");
+    let wants = |name: &str| show_all || section == Some(name);
+    let memory: Vec<ConfigItem> = recon
+        .config
+        .items
+        .iter()
+        .filter(|c| c.is_memory())
+        .cloned()
+        .collect();
+    let instructions: Vec<ConfigItem> = recon
+        .config
+        .items
+        .iter()
+        .filter(|c| c.is_instructions())
+        .cloned()
+        .collect();
 
     Ok(ReconListResult {
+        hooks: wants("hooks").then(|| recon.tools.hooks.clone()),
+        plugins: wants("plugins").then(|| recon.tools.plugins.clone()),
+        marketplaces: wants("plugins").then(|| recon.tools.marketplaces.clone()),
+        credentials: wants("credentials").then(|| recon.config.credentials.clone()),
+        memory: (section == Some("memory")).then_some(memory),
+        instructions: (section == Some("instructions")).then_some(instructions),
         sessions: if show_all || section == Some("sessions") {
             Some(recon.sessions.items)
         } else {
@@ -952,7 +1010,7 @@ pub async fn trigger_create(
 // Trigger target specs match agent short names by exact, case-sensitive
 // string equality (see resolve_targets), and distinct connectors can
 // register visually similar short names for genuinely different things
-// (e.g. the CLI-discovered "claudecode" vs the "claude-code" Claude Code
+// (e.g. the CLI-discovered "claudecode" vs the "claude-bridge" Claude Code
 // Bridge connector). Getting it wrong doesn't error -- it silently resolves
 // zero targets forever, so warn eagerly when a requested name doesn't match
 // any currently discovered agent. This is advisory only, not a hard
@@ -1015,6 +1073,40 @@ pub async fn trigger_toggle(
     let id = trigger.id.clone();
     let trigger = client.toggle_chain_trigger(id, enabled).await?;
     Ok((trigger.id, trigger.enabled))
+}
+
+//
+// Orchestrator playbooks.
+//
+
+pub async fn playbook_list(client: &impl McpClient) -> Result<Vec<PlaybookInfo>> {
+    client.list_playbooks().await
+}
+
+pub async fn playbook_get(client: &impl McpClient, name: &str) -> Result<PlaybookInfo> {
+    client
+        .list_playbooks()
+        .await?
+        .into_iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| anyhow!("No playbook named '{}'. Use playbook_list to see playbooks.", name))
+}
+
+//
+// Validate locally first so callers get the precise SKILL.md error without
+// a service round trip; the service validates again on save.
+//
+pub async fn playbook_save(client: &impl McpClient, content: String) -> Result<String> {
+    crate::playbook::parse_skill_md(&content).map_err(|e| anyhow!("Invalid SKILL.md: {}", e))?;
+    client.save_playbook(content).await
+}
+
+pub async fn playbook_delete(client: &impl McpClient, name: &str) -> Result<()> {
+    if client.delete_playbook(name).await? {
+        Ok(())
+    } else {
+        Err(anyhow!("No playbook named '{}'", name))
+    }
 }
 
 #[cfg(test)]

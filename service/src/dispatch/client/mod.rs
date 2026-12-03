@@ -5,14 +5,18 @@
 mod agent_chat;
 mod chains;
 mod config;
+mod connector_author;
 mod doc_helper;
+mod exposure;
 pub(crate) mod intercept;
 mod intercept_targets;
 mod logs;
 mod lua_scripts;
 mod nodes;
 mod opdefs;
+mod orchestrator_sessions;
 mod payloads;
+mod playbooks;
 mod semantic_ops;
 mod toolkit;
 mod traffic;
@@ -20,14 +24,18 @@ mod traffic;
 use agent_chat::*;
 use chains::*;
 use config::*;
+use connector_author::*;
 use doc_helper::*;
+use exposure::*;
 use intercept::*;
 use intercept_targets::*;
 use logs::*;
 use lua_scripts::*;
 use nodes::*;
 use opdefs::*;
+use orchestrator_sessions::*;
 use payloads::*;
+use playbooks::*;
 use semantic_ops::*;
 use toolkit::*;
 use traffic::*;
@@ -95,6 +103,34 @@ pub async fn handle(ctx: &ServiceContext, message: ClientSignalMessage) -> Resul
             client_id: _,
             request_id,
         } => handle_doc_helper_cancel(ctx, request_id).await,
+
+        //
+        // LLM-assisted connector authoring.
+        //
+        ClientSignalMessage::ConnectorAuthorStart {
+            client_id,
+            request_id,
+            request,
+        } => handle_connector_author_start(ctx, client_id, request_id, request).await,
+        ClientSignalMessage::ConnectorAuthorCancel {
+            client_id: _,
+            request_id,
+        } => handle_connector_author_cancel(ctx, request_id).await,
+
+        //
+        // Persistent server-side orchestrator sessions.
+        //
+        ClientSignalMessage::OrchestratorSessionList { client_id, limit } => {
+            handle_orchestrator_session_list(ctx, client_id, limit).await
+        }
+        ClientSignalMessage::OrchestratorSessionGet {
+            client_id,
+            session_id,
+        } => handle_orchestrator_session_get(ctx, client_id, session_id).await,
+        ClientSignalMessage::OrchestratorSessionDelete {
+            client_id,
+            session_id,
+        } => handle_orchestrator_session_delete(ctx, client_id, session_id).await,
 
         //
         // Semantic operations.
@@ -453,6 +489,19 @@ pub async fn handle(ctx: &ServiceContext, message: ClientSignalMessage) -> Resul
         } => handle_lua_script_toggle_disabled(ctx, client_id, script_id, disabled).await,
 
         //
+        // Orchestrator playbooks.
+        //
+        ClientSignalMessage::PlaybookList { client_id } => {
+            handle_playbook_list(ctx, client_id).await
+        }
+        ClientSignalMessage::PlaybookSave { client_id, content } => {
+            handle_playbook_save(ctx, client_id, content).await
+        }
+        ClientSignalMessage::PlaybookDelete { client_id, name } => {
+            handle_playbook_delete(ctx, client_id, name).await
+        }
+
+        //
         // Intercept targets.
         //
         ClientSignalMessage::InterceptTargetsGet { client_id } => {
@@ -463,6 +512,24 @@ pub async fn handle(ctx: &ServiceContext, message: ClientSignalMessage) -> Resul
         }
         ClientSignalMessage::InterceptTargetsResetDefaults { client_id } => {
             handle_intercept_targets_reset_defaults(ctx, client_id).await
+        }
+
+        //
+        // Agent exposure analysis.
+        //
+        ClientSignalMessage::ExposureReportRequest {
+            client_id,
+            request_id,
+            options,
+        } => handle_exposure_report_request(ctx, client_id, request_id, options).await,
+        ClientSignalMessage::ExposureRulesGet { client_id } => {
+            handle_exposure_rules_get(ctx, client_id).await
+        }
+        ClientSignalMessage::ExposureRulesSet { client_id, text } => {
+            handle_exposure_rules_set(ctx, client_id, text).await
+        }
+        ClientSignalMessage::ExposureRulesResetDefaults { client_id } => {
+            handle_exposure_rules_reset_defaults(ctx, client_id).await
         }
 
         //

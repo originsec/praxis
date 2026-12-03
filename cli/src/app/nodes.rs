@@ -6,7 +6,7 @@ use super::*;
 // the agent didn't offer a matching kind — preserves intent without
 // guessing.
 //
-fn decision_to_outcome(
+pub(crate) fn decision_to_outcome(
     options: &[crate::acp::PermissionOption],
     decision: common::PermissionDecision,
 ) -> agent_client_protocol::schema::RequestPermissionOutcome {
@@ -199,6 +199,14 @@ impl App {
                     self.open_terminal();
                 }
             }
+            return;
+        }
+
+        //
+        // `x` opens the cross-node exposure overlay from either pane.
+        //
+        if key.code == KeyCode::Char('x') && !key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_exposure();
             return;
         }
 
@@ -636,12 +644,14 @@ impl App {
             //
             // Validation failed — show form again so user can fix it.
             //
+            let token_val = token.clone().unwrap_or_default();
+            let token_cursor = form.token_cursor.min(token_val.len());
             self.add_remote_node_form = Some(AddRemoteNodeForm {
                 kind_idx: form.kind_idx,
                 url,
-                url_cursor: form.url_cursor,
-                token: token.clone().unwrap_or_default(),
-                token_cursor: form.token_cursor,
+                url_cursor: 0,
+                token: token_val,
+                token_cursor,
                 focused_field: AddRemoteNodeForm::URL_FIELD,
                 editing_text: true,
             });

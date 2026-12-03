@@ -1,8 +1,10 @@
 mod about;
 mod agents;
+mod connector_author;
 mod forms;
 mod intercept;
 mod llm;
+mod orchestrator;
 mod service;
 
 use crate::app::{App, SettingsState, SettingsTab};
@@ -53,12 +55,17 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         ..chunks[2]
     };
 
-    if state.model_form.is_none() && !state.dropdown_open {
+    let overlay_open = state.model_form.is_some()
+        || state.dropdown_open
+        || state.connector_form.is_some()
+        || state.connector_view.is_some();
+    if !overlay_open {
         overlay_hits::register_settings_content_hits(app, content);
     }
 
     match state.tab {
         SettingsTab::Llm => llm::render_llm(f, content, state),
+        SettingsTab::Orchestrator => orchestrator::render_orchestrator(f, content, state),
         SettingsTab::Agents => agents::render_agents(f, content, state),
         SettingsTab::Intercept => intercept::render_intercept(f, content, state),
         SettingsTab::Service => service::render_service(f, content, state),
@@ -73,6 +80,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     if let Some(ref form) = state.model_form {
         forms::render_model_form(f, area, form);
         crate::ui::overlay_hits::register_settings_model_form_hits(app, area, form);
+    }
+
+    if let Some(ref form) = state.connector_form {
+        connector_author::render_connector_form(f, area, form);
+    }
+
+    if let Some(ref view) = state.connector_view {
+        connector_author::render_connector_view(f, area, view);
     }
 
     if let Some(ref msg) = state.status_message {
@@ -92,7 +107,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             Span::styled(msg.as_str(), style),
         ]);
         f.render_widget(Paragraph::new(line), chunks[3]);
-    } else if state.model_form.is_none() && !state.dropdown_open {
+    } else if !overlay_open {
         render_settings_hints(f, chunks[3], state);
     }
 }
@@ -110,8 +125,13 @@ fn render_settings_hints(f: &mut Frame, area: Rect, state: &SettingsState) {
         SettingsTab::Llm => {
             items.push(HintItem::new(action::DELETE, "delete model"));
         }
+        SettingsTab::Orchestrator => {
+            items.push(HintItem::new(action::DELETE, "delete playbook"));
+        }
         SettingsTab::Agents => {
             items.push(HintItem::new(action::SPACE, "toggle script"));
+            items.push(HintItem::new("r", "repair"));
+            items.push(HintItem::new("v", "validate"));
             items.push(HintItem::new(action::DELETE, "delete script"));
         }
         _ => {}
@@ -122,6 +142,7 @@ fn render_settings_hints(f: &mut Frame, area: Rect, state: &SettingsState) {
 fn render_tabs(f: &mut Frame, area: Rect, app: &App, state: &SettingsState) {
     let pairs: &[(SettingsTab, &str)] = &[
         (SettingsTab::Llm, "LLM"),
+        (SettingsTab::Orchestrator, "Orchestrator"),
         (SettingsTab::Agents, "Agents"),
         (SettingsTab::Intercept, "Intercept"),
         (SettingsTab::Service, "Service"),

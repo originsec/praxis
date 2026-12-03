@@ -179,8 +179,16 @@ pub struct MissionEvent {
     pub created_at: String,
 }
 
+fn ensure_object_type(schema: &mut schemars::Schema) {
+    schema
+        .ensure_object()
+        .entry("type")
+        .or_insert_with(|| serde_json::json!("object"));
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
+#[schemars(transform = ensure_object_type)]
 pub enum MissionCommand {
     Create {
         spec: MissionSpec,

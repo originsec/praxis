@@ -4,9 +4,16 @@ use super::*;
 
 pub use self::model_form::ModelEditForm;
 
+//
+// Selectable rows on the Orchestrator tab: approval gate, tool calling
+// mode, reasoning, effort, context budget.
+//
+pub(crate) const ORCHESTRATOR_SETTING_ROWS: usize = 5;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum SettingsTab {
     Llm,
+    Orchestrator,
     Agents,
     Intercept,
     Service,
@@ -34,6 +41,25 @@ pub struct SettingsState {
     pub traffic_parser_model: String,
     pub traffic_parser_body_limit_kb: String,
     pub doc_helper_model: String,
+    //
+    // Orchestrator behaviour (Orchestrator tab).
+    //
+    pub orchestrator_approval_gate: bool,
+    pub orchestrator_tool_mode: String,
+    pub orchestrator_thinking: bool,
+    pub orchestrator_effort: String,
+    pub orchestrator_context_budget: String,
+
+    //
+    // Orchestrator playbooks (Orchestrator tab). A SKILL.md that failed
+    // validation is kept as a draft, keyed by the playbook it edits (None
+    // for a new one), so the operator's edits are not lost.
+    //
+    pub playbooks: Vec<common::PlaybookInfo>,
+    pub playbooks_loaded: bool,
+    pub playbook_draft: Option<(Option<String>, String)>,
+
+    pub connector_author_model: String,
     pub praxis_agent_model_ref: String,
     pub praxis_agent_thinking_effort: String,
     pub praxis_agent_enabled: bool,
@@ -59,17 +85,30 @@ pub struct SettingsState {
     pub claude_ccrv2_port: String,
 
     //
+    // Chain-trigger webhook listener settings.
+    //
+    pub webhook_enabled: bool,
+    pub webhook_bind: String,
+    pub webhook_port: String,
+
+    //
     // Model select dropdown for feature assignments.
     //
     pub dropdown_open: bool,
     pub dropdown_selected: usize,
-    pub dropdown_field: usize, // which model assignment field (1-7) the dropdown is for
+    pub dropdown_field: usize, // which model assignment field (1-8) the dropdown is for
 
     //
     // Agent scripts.
     //
     pub agent_scripts: Vec<common::LuaAgentScriptInfo>,
     pub agent_scripts_loaded: bool,
+
+    //
+    // LLM-assisted connector authoring (generate / repair / validate).
+    //
+    pub connector_form: Option<super::ConnectorAuthorForm>,
+    pub connector_view: Option<super::ConnectorAuthorView>,
 
     //
     // Intercept targets (URLs/filters pushed to nodes). The virtual file
@@ -128,6 +167,15 @@ impl Default for SettingsState {
             traffic_parser_model: String::new(),
             traffic_parser_body_limit_kb: "60".to_string(),
             doc_helper_model: String::new(),
+            orchestrator_approval_gate: true,
+            orchestrator_tool_mode: "auto".to_string(),
+            orchestrator_thinking: true,
+            orchestrator_effort: String::new(),
+            orchestrator_context_budget: "100000".to_string(),
+            playbooks: Vec::new(),
+            playbooks_loaded: false,
+            playbook_draft: None,
+            connector_author_model: String::new(),
             praxis_agent_model_ref: String::new(),
             praxis_agent_thinking_effort: String::new(),
             praxis_agent_enabled: false,
@@ -143,8 +191,13 @@ impl Default for SettingsState {
             claude_ccrv1_port: "8586".to_string(),
             claude_ccrv2_enabled: false,
             claude_ccrv2_port: "8587".to_string(),
+            webhook_enabled: false,
+            webhook_bind: "127.0.0.1".to_string(),
+            webhook_port: "8588".to_string(),
             agent_scripts: Vec::new(),
             agent_scripts_loaded: false,
+            connector_form: None,
+            connector_view: None,
             intercept_targets: Vec::new(),
             intercept_targets_text: String::new(),
             intercept_targets_error: None,
@@ -164,11 +217,17 @@ impl App {
             "llm_model_definitions".to_string(),
             "llm_feature_orchestrator".to_string(),
             "llm_orchestrator_max_tokens".to_string(),
+            "llm_orchestrator_approval_gate".to_string(),
+            "llm_orchestrator_tool_mode".to_string(),
+            "llm_orchestrator_thinking".to_string(),
+            "llm_orchestrator_effort".to_string(),
+            "llm_orchestrator_context_budget".to_string(),
             "llm_feature_semantic_ops".to_string(),
             "llm_feature_semantic_parser".to_string(),
             "llm_feature_traffic_parser".to_string(),
             "llm_traffic_parser_body_limit_kb".to_string(),
             "llm_feature_doc_helper".to_string(),
+            "llm_feature_connector_author".to_string(),
             "mcp_server_enabled".to_string(),
             "mcp_server_port".to_string(),
             "application_logs_enabled".to_string(),
@@ -178,6 +237,9 @@ impl App {
             "claude_ccrv1_port".to_string(),
             "claude_ccrv2_enabled".to_string(),
             "claude_ccrv2_port".to_string(),
+            "webhook_server_enabled".to_string(),
+            "webhook_server_bind_address".to_string(),
+            "webhook_server_port".to_string(),
             "praxis_agent_settings".to_string(),
             "praxis_agent_system_prompt".to_string(),
         ];
@@ -202,6 +264,30 @@ impl App {
                     .get("llm_orchestrator_max_tokens")
                     .cloned()
                     .unwrap_or("25000".to_string());
+                let is_true = |v: &String| {
+                    !matches!(v.to_lowercase().as_str(), "false" | "0" | "no")
+                };
+                s.orchestrator_approval_gate = config
+                    .get("llm_orchestrator_approval_gate")
+                    .map(is_true)
+                    .unwrap_or(true);
+                s.orchestrator_tool_mode = config
+                    .get("llm_orchestrator_tool_mode")
+                    .filter(|v| !v.trim().is_empty())
+                    .cloned()
+                    .unwrap_or("auto".to_string());
+                s.orchestrator_thinking = config
+                    .get("llm_orchestrator_thinking")
+                    .map(is_true)
+                    .unwrap_or(true);
+                s.orchestrator_effort = config
+                    .get("llm_orchestrator_effort")
+                    .cloned()
+                    .unwrap_or_default();
+                s.orchestrator_context_budget = config
+                    .get("llm_orchestrator_context_budget")
+                    .cloned()
+                    .unwrap_or("100000".to_string());
                 s.semantic_ops_model = config
                     .get("llm_feature_semantic_ops")
                     .cloned()
@@ -220,6 +306,10 @@ impl App {
                     .unwrap_or("60".to_string());
                 s.doc_helper_model = config
                     .get("llm_feature_doc_helper")
+                    .cloned()
+                    .unwrap_or_default();
+                s.connector_author_model = config
+                    .get("llm_feature_connector_author")
                     .cloned()
                     .unwrap_or_default();
                 s.mcp_enabled = config
@@ -258,6 +348,18 @@ impl App {
                     .get("claude_ccrv2_port")
                     .cloned()
                     .unwrap_or("8587".to_string());
+                s.webhook_enabled = config
+                    .get("webhook_server_enabled")
+                    .map(|v| v == "true" || v == "1" || v == "yes")
+                    .unwrap_or(false);
+                s.webhook_bind = config
+                    .get("webhook_server_bind_address")
+                    .cloned()
+                    .unwrap_or("127.0.0.1".to_string());
+                s.webhook_port = config
+                    .get("webhook_server_port")
+                    .cloned()
+                    .unwrap_or("8588".to_string());
 
                 s.praxis_agent_model_ref.clear();
                 s.praxis_agent_thinking_effort.clear();
@@ -361,37 +463,9 @@ impl App {
             return;
         }
 
-        let path = tmp.path().to_path_buf();
+        let path = tmp.into_temp_path();
 
-        self.terminal_paused
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        crossterm::terminal::disable_raw_mode().ok();
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableMouseCapture,
-            crossterm::terminal::LeaveAlternateScreen,
-        )
-        .ok();
-
-        let status = std::process::Command::new(&editor).arg(&path).status();
-
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::EnterAlternateScreen,
-            crossterm::event::EnableMouseCapture,
-            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-        )
-        .ok();
-        crossterm::terminal::enable_raw_mode().ok();
-        self.terminal_paused
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.terminal_resume.notify_one();
-
-        while crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
-            let _ = crossterm::event::read();
-        }
-
-        self.needs_full_redraw = true;
+        let status = self.run_external_editor(&editor, &path);
         self.settings.praxis_agent_prompt_editing = false;
 
         match status {
@@ -427,11 +501,16 @@ impl App {
                 // and max tokens.
                 // Layout: [models...] + add_model + feature assignments.
                 //
-                self.settings.model_definitions.len() + 8
+                self.settings.model_definitions.len() + 9
+            }
+            SettingsTab::Orchestrator => {
+                // Settings rows + playbook list + "New playbook".
+                ORCHESTRATOR_SETTING_ROWS + self.settings.playbooks.len() + 1
             }
             SettingsTab::Agents => {
-                // Praxis Agent (4 items) + scripts list + "Add new" + "Reset defaults"
-                self.settings.agent_scripts.len() + 6
+                // Praxis Agent (4 items) + scripts list + "Add new" +
+                // "Generate connector" + "Reset defaults"
+                self.settings.agent_scripts.len() + 7
             }
             SettingsTab::Intercept => {
                 //
@@ -440,7 +519,7 @@ impl App {
                 //
                 2
             }
-            SettingsTab::Service => 9, // mcp_enabled, mcp_port, logging, log_query_row_limit, prompt_timeout_secs, ccrv1_enabled, ccrv1_port, ccrv2_enabled, ccrv2_port
+            SettingsTab::Service => 12, // mcp_enabled, mcp_port, logging, log_query_row_limit, prompt_timeout_secs, ccrv1_enabled, ccrv1_port, ccrv2_enabled, ccrv2_port, webhook_enabled, webhook_bind, webhook_port
             SettingsTab::About => 0,
         }
     }
@@ -453,6 +532,7 @@ impl App {
                 // mc+2 = Orchestrator Max Tokens, mc+6 = Traffic Parser Body Limit.
                 sel == mc + 2 || sel == mc + 6
             }
+            SettingsTab::Orchestrator => sel == 3 || sel == 4,
             SettingsTab::Agents => {
                 // 1 = Praxis thinking effort.
                 sel == 1
@@ -460,8 +540,8 @@ impl App {
             SettingsTab::Intercept => false,
             SettingsTab::Service => {
                 // 1 = MCP port, 3 = log query row limit, 4 = prompt timeout,
-                // 6 = CCRv1 port, 8 = CCRv2 port
-                sel == 1 || sel == 3 || sel == 4 || sel == 6 || sel == 8
+                // 6 = CCRv1 port, 8 = CCRv2 port, 10 = webhook bind, 11 = webhook port
+                matches!(sel, 1 | 3 | 4 | 6 | 8 | 10 | 11)
             }
             SettingsTab::About => false,
         }
@@ -503,6 +583,11 @@ impl App {
                 7 => {
                     self.settings.doc_helper_model = name.clone();
                     self.save_setting("llm_feature_doc_helper", &name).await;
+                }
+                8 => {
+                    self.settings.connector_author_model = name.clone();
+                    self.save_setting("llm_feature_connector_author", &name)
+                        .await;
                 }
                 _ => {}
             }
@@ -553,6 +638,11 @@ impl App {
                     String::new()
                 }
             }
+            SettingsTab::Orchestrator => match sel {
+                3 => self.settings.orchestrator_effort.clone(),
+                4 => self.settings.orchestrator_context_budget.clone(),
+                _ => String::new(),
+            },
             SettingsTab::Agents => {
                 if sel == 1 {
                     self.settings.praxis_agent_thinking_effort.clone()
@@ -567,6 +657,8 @@ impl App {
                 4 => self.settings.prompt_timeout_secs.clone(),
                 6 => self.settings.claude_ccrv1_port.clone(),
                 8 => self.settings.claude_ccrv2_port.clone(),
+                10 => self.settings.webhook_bind.clone(),
+                11 => self.settings.webhook_port.clone(),
                 _ => String::new(),
             },
             SettingsTab::About => String::new(),
@@ -576,6 +668,9 @@ impl App {
     pub(crate) async fn switch_settings_tab(&mut self, tab: SettingsTab) {
         self.settings.tab = tab;
         self.settings.selected = 0;
+        if self.settings.tab == SettingsTab::Orchestrator && !self.settings.playbooks_loaded {
+            self.load_playbooks().await;
+        }
         if self.settings.tab == SettingsTab::Agents && !self.settings.agent_scripts_loaded {
             self.load_agent_scripts().await;
         }
@@ -692,7 +787,8 @@ impl App {
         match key.code {
             KeyCode::Tab => {
                 let next_tab = match self.settings.tab {
-                    SettingsTab::Llm => SettingsTab::Agents,
+                    SettingsTab::Llm => SettingsTab::Orchestrator,
+                    SettingsTab::Orchestrator => SettingsTab::Agents,
                     SettingsTab::Agents => SettingsTab::Intercept,
                     SettingsTab::Intercept => SettingsTab::Service,
                     SettingsTab::Service => SettingsTab::About,
@@ -703,7 +799,8 @@ impl App {
             KeyCode::BackTab => {
                 let next_tab = match self.settings.tab {
                     SettingsTab::Llm => SettingsTab::About,
-                    SettingsTab::Agents => SettingsTab::Llm,
+                    SettingsTab::Orchestrator => SettingsTab::Llm,
+                    SettingsTab::Agents => SettingsTab::Orchestrator,
                     SettingsTab::Intercept => SettingsTab::Agents,
                     SettingsTab::Service => SettingsTab::Intercept,
                     SettingsTab::About => SettingsTab::Service,
@@ -739,6 +836,22 @@ impl App {
                     });
                 }
             }
+            KeyCode::Char('d')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self.settings.tab == SettingsTab::Orchestrator =>
+            {
+                let sel = self.settings.selected;
+                if let Some(playbook) = sel
+                    .checked_sub(ORCHESTRATOR_SETTING_ROWS)
+                    .and_then(|i| self.settings.playbooks.get(i))
+                {
+                    let name = playbook.name.clone();
+                    self.confirm = Some(ConfirmAction {
+                        message: format!("Delete playbook '{}'?", name),
+                        action: ConfirmKind::DeletePlaybook(name),
+                    });
+                }
+            }
             KeyCode::Char(' ') if self.settings.tab == SettingsTab::Agents => {
                 let sel = self.settings.selected;
                 if sel >= 4 && sel < 4 + self.settings.agent_scripts.len() {
@@ -751,6 +864,27 @@ impl App {
                         .await;
                     self.settings.agent_scripts_loaded = false;
                     self.load_agent_scripts().await;
+                }
+            }
+            KeyCode::Char(c @ ('r' | 'v'))
+                if self.settings.tab == SettingsTab::Agents
+                    && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                if let Some(script) = self.selected_agent_script() {
+                    let script_id = script.id.clone();
+                    let script_name = script.name.clone();
+                    let mode = if c == 'r' {
+                        ConnectorAuthorMode::Repair {
+                            script_id,
+                            script_name,
+                        }
+                    } else {
+                        ConnectorAuthorMode::Validate {
+                            script_id,
+                            script_name,
+                        }
+                    };
+                    self.open_connector_author_form(mode);
                 }
             }
             KeyCode::Char('d')
@@ -785,7 +919,7 @@ impl App {
                         0 => {
                             self.open_model_form(None);
                         }
-                        1 | 3 | 4 | 5 | 7 => {
+                        1 | 3 | 4 | 5 | 7 | 8 => {
                             //
                             // Model assignment fields — open dropdown.
                             //
@@ -795,6 +929,7 @@ impl App {
                                 4 => &self.settings.semantic_parser_model,
                                 5 => &self.settings.traffic_parser_model,
                                 7 => &self.settings.doc_helper_model,
+                                8 => &self.settings.connector_author_model,
                                 _ => unreachable!(),
                             };
                             let pos = self
@@ -823,6 +958,38 @@ impl App {
                     }
                 }
             }
+            SettingsTab::Orchestrator => match sel {
+                0 => {
+                    self.settings.orchestrator_approval_gate =
+                        !self.settings.orchestrator_approval_gate;
+                    let val = self.settings.orchestrator_approval_gate.to_string();
+                    self.save_setting("llm_orchestrator_approval_gate", &val)
+                        .await;
+                }
+                1 => {
+                    let next = match self.settings.orchestrator_tool_mode.as_str() {
+                        "auto" => "native",
+                        "native" => "manual",
+                        _ => "auto",
+                    };
+                    self.settings.orchestrator_tool_mode = next.to_string();
+                    self.save_setting("llm_orchestrator_tool_mode", next).await;
+                }
+                2 => {
+                    self.settings.orchestrator_thinking = !self.settings.orchestrator_thinking;
+                    let val = self.settings.orchestrator_thinking.to_string();
+                    self.save_setting("llm_orchestrator_thinking", &val).await;
+                }
+                3 | 4 => {
+                    self.settings.editing = true;
+                    self.settings.edit_buffer = self.current_field_value();
+                }
+                _ => {
+                    let idx = sel - ORCHESTRATOR_SETTING_ROWS;
+                    let existing = self.settings.playbooks.get(idx).cloned();
+                    self.edit_playbook_in_editor(existing).await;
+                }
+            },
             SettingsTab::Agents => {
                 let script_count = self.settings.agent_scripts.len();
                 if sel < 4 {
@@ -870,6 +1037,9 @@ impl App {
                             self.edit_agent_script_in_editor(None).await;
                         }
                         1 => {
+                            self.open_connector_author_form(ConnectorAuthorMode::Generate);
+                        }
+                        2 => {
                             // Reset defaults.
                             self.confirm = Some(ConfirmAction {
                                 message: "Reset all agent scripts to built-in defaults?"
@@ -965,6 +1135,24 @@ impl App {
                         self.settings.editing = true;
                         self.settings.edit_buffer = self.settings.claude_ccrv2_port.clone();
                     }
+                    9 => {
+                        // Toggle webhook listener.
+                        self.settings.webhook_enabled = !self.settings.webhook_enabled;
+                        let val = if self.settings.webhook_enabled {
+                            "true"
+                        } else {
+                            "false"
+                        };
+                        self.save_setting("webhook_server_enabled", val).await;
+                    }
+                    10 => {
+                        self.settings.editing = true;
+                        self.settings.edit_buffer = self.settings.webhook_bind.clone();
+                    }
+                    11 => {
+                        self.settings.editing = true;
+                        self.settings.edit_buffer = self.settings.webhook_port.clone();
+                    }
                     _ => {}
                 }
             }
@@ -995,6 +1183,26 @@ impl App {
                     }
                 }
             }
+            SettingsTab::Orchestrator => match sel {
+                3 => {
+                    let effort = val.trim().to_lowercase();
+                    self.settings.orchestrator_effort = effort.clone();
+                    self.save_setting("llm_orchestrator_effort", &effort).await;
+                }
+                4 => {
+                    let budget = val.trim().to_string();
+                    if budget.parse::<usize>().map(|n| n >= 4_000).unwrap_or(false) {
+                        self.settings.orchestrator_context_budget = budget.clone();
+                        self.save_setting("llm_orchestrator_context_budget", &budget)
+                            .await;
+                    } else {
+                        self.settings.status_message =
+                            Some("Failed: context budget must be a number >= 4000".to_string());
+                        self.settings.status_message_at = Some(std::time::Instant::now());
+                    }
+                }
+                _ => {}
+            },
             SettingsTab::Agents => match sel {
                 1 => {
                     self.settings.praxis_agent_thinking_effort = val.clone();
@@ -1022,6 +1230,14 @@ impl App {
                 8 => {
                     self.settings.claude_ccrv2_port = val.clone();
                     self.save_setting("claude_ccrv2_port", &val).await;
+                }
+                10 => {
+                    self.settings.webhook_bind = val.clone();
+                    self.save_setting("webhook_server_bind_address", &val).await;
+                }
+                11 => {
+                    self.settings.webhook_port = val.clone();
+                    self.save_setting("webhook_server_port", &val).await;
                 }
                 _ => {}
             },
@@ -1088,36 +1304,9 @@ impl App {
             return;
         }
 
-        let path = tmp.path().to_path_buf();
+        let path = tmp.into_temp_path();
 
-        self.terminal_paused
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        crossterm::terminal::disable_raw_mode().ok();
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableMouseCapture,
-            crossterm::terminal::LeaveAlternateScreen,
-        )
-        .ok();
-
-        let status = std::process::Command::new(&editor).arg(&path).status();
-
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::EnterAlternateScreen,
-            crossterm::event::EnableMouseCapture,
-            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-        )
-        .ok();
-        crossterm::terminal::enable_raw_mode().ok();
-        self.terminal_paused
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.terminal_resume.notify_one();
-
-        while crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
-            let _ = crossterm::event::read();
-        }
-        self.needs_full_redraw = true;
+        let status = self.run_external_editor(&editor, &path);
 
         match status {
             Ok(s) if s.success() => match std::fs::read_to_string(&path) {

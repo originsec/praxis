@@ -29,8 +29,10 @@ pub enum ConfirmKind {
     ClearAllExecutions,
     DeleteModel(usize),        // index into model_definitions
     DeleteAgentScript(String), // script_id
+    DeletePlaybook(String),    // playbook name
     ResetAgentScripts,
     ResetInterceptTargets,
+    ResetExposureRules,
     ResetNode(String),  // node_id
     DeleteNode(String), // node_id — service handles whether it's local or remote
     ClearAllTraffic,
@@ -44,6 +46,16 @@ pub enum ConfirmKind {
     DeleteChain(String),   // chain_id
     DiscardChainForm,
     Info,
+    //
+    // Multi-line informational message (not an error), dismissed by any key.
+    //
+    Notice,
+}
+
+impl ConfirmKind {
+    pub fn is_dismiss_only(&self) -> bool {
+        matches!(self, ConfirmKind::Info | ConfirmKind::Notice)
+    }
 }
 
 #[derive(Clone)]
@@ -188,6 +200,9 @@ impl App {
                 self.settings.agent_scripts_loaded = false;
                 self.load_agent_scripts().await;
             }
+            ConfirmKind::DeletePlaybook(name) => {
+                self.delete_playbook(&name).await;
+            }
             ConfirmKind::ResetAgentScripts => {
                 let _ = self.client.reset_lua_agent_script_defaults().await;
                 self.settings.agent_scripts_loaded = false;
@@ -195,6 +210,9 @@ impl App {
             }
             ConfirmKind::ResetInterceptTargets => {
                 self.reset_intercept_targets_to_defaults().await;
+            }
+            ConfirmKind::ResetExposureRules => {
+                self.reset_exposure_rules().await;
             }
             ConfirmKind::DeleteNode(node_id) => {
                 let _ = self.client.remove_node(&node_id).await;
@@ -296,7 +314,7 @@ impl App {
                 }
                 self.refresh_triggers_after(Duration::from_millis(200));
             }
-            ConfirmKind::Info => {}
+            ConfirmKind::Info | ConfirmKind::Notice => {}
         }
     }
 
@@ -305,7 +323,7 @@ impl App {
             _ if self
                 .confirm
                 .as_ref()
-                .is_some_and(|c| matches!(c.action, ConfirmKind::Info)) =>
+                .is_some_and(|c| c.action.is_dismiss_only()) =>
             {
                 self.confirm = None;
             }
@@ -337,6 +355,11 @@ impl App {
                 label: "model".to_string(),
                 value: "model".to_string(),
                 description: "Select orchestrator model".to_string(),
+            },
+            PopupItem {
+                label: "engagement".to_string(),
+                value: "engagement".to_string(),
+                description: "Show or switch the engagement (memory scope)".to_string(),
             },
         ];
 
@@ -493,13 +516,20 @@ impl App {
             let _ = self.acp.close_session(&sid).await;
         }
         self.orchestrator.pending_history = None;
+        self.orchestrator.pending_resume_session_id = None;
         self.orchestrator.pending_seed_messages = None;
         self.orchestrator.pending_prompt = None;
         self.orchestrator.pending_model_selection = None;
         self.orchestrator.create_in_flight = true;
         if let Err(e) = self
             .acp
-            .create_session(".", Some(model_name), Vec::new())
+            .create_session(
+                ".",
+                Some(model_name),
+                &self.orchestrator.engagement,
+                Vec::new(),
+                None,
+            )
             .await
         {
             self.orchestrator.create_in_flight = false;

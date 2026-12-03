@@ -2136,7 +2136,7 @@ mod tests {
             .iter()
             .flat_map(|conn| [&conn.from_element, &conn.to_element])
         {
-            let element = if id == "loop" {
+            let element = if id.ends_with("loop") {
                 ChainElement::Loop {
                     id: id.clone(),
                     max_iterations: 3,
@@ -2215,6 +2215,47 @@ mod tests {
             assert_eq!(visits[id], 3, "wrong pass count for {id}");
         }
         assert_eq!(visits["exit"], 1);
+    }
+
+    #[test]
+    fn scheduler_restarts_nested_loop_count_for_each_outer_pass() {
+        let graph = loop_graph(vec![
+            port_connection("trigger", "outer_head", 0),
+            port_connection("outer_head", "inner_head", 0),
+            port_connection("inner_head", "inner_loop", 0),
+            port_connection("inner_loop", "inner_head", LOOP_PORT_RETRY),
+            port_connection("inner_loop", "outer_loop", LOOP_PORT_EXIT),
+            port_connection("outer_loop", "outer_head", LOOP_PORT_RETRY),
+            port_connection("outer_loop", "exit", LOOP_PORT_EXIT),
+        ]);
+        let mut resolved = HashMap::new();
+        let mut counters = HashMap::new();
+        let mut queue = VecDeque::from(["trigger".to_string()]);
+        let mut visits: HashMap<String, u32> = HashMap::new();
+        while let Some(id) = queue.pop_front() {
+            let visit = visits.entry(id.clone()).or_default();
+            *visit += 1;
+            assert!(*visit <= 6, "unexpected extra visit to {id}");
+            let input = collect_merged_input(&id, &graph, &resolved);
+            let (output, port) = if id.ends_with("loop") {
+                let counter = counters.entry(id.clone()).or_default();
+                *counter += 1;
+                let limit = if id == "inner_loop" { 3 } else { 2 };
+                (input, Some(loop_active_port(*counter, limit)))
+            } else if id == "exit" {
+                (input, None)
+            } else {
+                (format!("{id}-{visit}"), None)
+            };
+            resolved.insert(id.clone(), (output, Some(true), port));
+            schedule_dependents(&id, &graph, &mut resolved, &mut counters, &mut queue);
+        }
+        assert_eq!(visits["outer_head"], 2);
+        assert_eq!(visits["outer_loop"], 2);
+        assert_eq!(visits["inner_head"], 6);
+        assert_eq!(visits["inner_loop"], 6);
+        assert_eq!(visits["exit"], 1);
+        assert_eq!(resolved["exit"].0, "inner_head-6");
     }
 
     #[test]
