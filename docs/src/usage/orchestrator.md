@@ -24,13 +24,17 @@ If the MCP server is not enabled when you start a session, you'll see an error m
 
 ## Sessions and State
 
-The service holds **no persistent orchestrator state**. The TUI keeps one in-flight session against the service; when the TUI disconnects or closes the session, the conversation is dropped server-side.
+Orchestrator sessions are **persisted server-side** in the service database (`orchestrator_sessions` and `orchestrator_messages`), recording user prompts, assistant responses, tool calls/results, and token usage. This allows sessions to be listed, inspected, and resumed across disconnects or different machines, and queried via the `OrchestratorSessionLogs` KQL table.
 
-- **TUI (`praxis`)** — One session per TUI process. The TUI mirrors every turn to `~/.praxis/sessions/<session_id>.json` so you can resume later:
-  - `praxis --continue` resumes the most recent saved session.
-  - `praxis --resume` lists saved sessions and prompts you to pick one.
+- **TUI (`praxis`)** — One active session per TUI process, also mirrored locally to `~/.praxis/sessions/<session_id>.json`:
+  - `praxis --continue` resumes the most recent session from the service (falling back to local storage).
+  - `praxis --resume` lists saved sessions from the service (falling back to local storage) and prompts you to pick one.
+- **CLI** — Manage persisted sessions non-interactively:
+  - `praxis session orchestrator-list [--limit N]`
+  - `praxis session orchestrator-show <session-id-prefix>`
+  - `praxis session orchestrator-delete <session-id-prefix>`
 
-  When resuming, the saved transcript is shown immediately and the prior turns are sent as conversation history with `session/new` so the model has recent context for the next prompt. History is trimmed to the most recent ~20 entries on every prompt (not just on resume), so very long conversations lose earlier turns rather than growing unbounded.
+  When resuming a server-side session, the TUI passes `_meta.resumeSessionId` on `session/new` so the service reuses the existing session ID and seeds the model with stored turns. History sent to the model is trimmed to the most recent ~20 entries on every prompt so very long conversations stay bounded while the full transcript remains persisted in the database.
 
 ## What It Can Do
 

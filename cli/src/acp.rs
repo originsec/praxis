@@ -104,6 +104,7 @@ enum BridgeCommand {
         cwd: String,
         model_ref: Option<String>,
         history: Vec<(String, String)>,
+        resume_session_id: Option<String>,
         reply: oneshot::Sender<acp::Result<NewSessionResponse>>,
     },
     CloseSession {
@@ -149,6 +150,7 @@ impl AcpBridgeHandle {
         cwd: &str,
         model_ref: Option<&str>,
         history: Vec<(String, String)>,
+        resume_session_id: Option<&str>,
     ) -> anyhow::Result<()> {
         let (tx, _rx) = oneshot::channel();
         self.cmd_tx
@@ -156,6 +158,7 @@ impl AcpBridgeHandle {
                 cwd: cwd.to_string(),
                 model_ref: model_ref.map(String::from),
                 history,
+                resume_session_id: resume_session_id.map(String::from),
                 reply: tx,
             })
             .map_err(|_| anyhow::anyhow!("ACP bridge closed"))?;
@@ -581,6 +584,7 @@ async fn run_bridge(
                             cwd,
                             model_ref,
                             history,
+                            resume_session_id,
                             reply,
                         } => {
                             let mut meta_obj = serde_json::Map::new();
@@ -588,6 +592,12 @@ async fn run_bridge(
                                 meta_obj.insert(
                                     "modelRef".to_string(),
                                     serde_json::Value::String(mr.clone()),
+                                );
+                            }
+                            if let Some(rsid) = &resume_session_id {
+                                meta_obj.insert(
+                                    "resumeSessionId".to_string(),
+                                    serde_json::Value::String(rsid.clone()),
                                 );
                             }
                             if !history.is_empty() {

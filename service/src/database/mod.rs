@@ -10,6 +10,7 @@ pub(crate) mod exec;
 mod intercept_targets;
 mod lua_agent_scripts;
 mod operations;
+mod orchestrator_sessions;
 mod recon;
 mod remote_nodes;
 mod rules;
@@ -497,6 +498,100 @@ impl Database {
                         .await;
                 let _ = sqlx::query(
                     "ALTER TABLE recon_results DROP COLUMN IF EXISTS project_paths_json",
+                )
+                .execute(pool)
+                .await;
+            }
+        }
+
+        //
+        // Migration: Create orchestrator_sessions and orchestrator_messages
+        // tables for server-side orchestrator session persistence.
+        //
+        match &self.pool {
+            DatabasePool::Sqlite(pool) => {
+                let _ = sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS orchestrator_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        provider TEXT,
+                        model TEXT,
+                        title TEXT,
+                        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                        completion_tokens INTEGER NOT NULL DEFAULT 0,
+                        total_tokens INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_orchestrator_sessions_updated_at ON orchestrator_sessions(updated_at DESC)",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS orchestrator_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_id TEXT NOT NULL,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        tool_name TEXT,
+                        tool_call_id TEXT,
+                        is_error INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (session_id) REFERENCES orchestrator_sessions(session_id) ON DELETE CASCADE
+                    )",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_orchestrator_messages_session_id ON orchestrator_messages(session_id, id ASC)",
+                )
+                .execute(pool)
+                .await;
+            }
+            DatabasePool::Postgres(pool) => {
+                let _ = sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS orchestrator_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        client_id TEXT NOT NULL,
+                        provider TEXT,
+                        model TEXT,
+                        title TEXT,
+                        prompt_tokens BIGINT NOT NULL DEFAULT 0,
+                        completion_tokens BIGINT NOT NULL DEFAULT 0,
+                        total_tokens BIGINT NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_orchestrator_sessions_updated_at ON orchestrator_sessions(updated_at DESC)",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS orchestrator_messages (
+                        id BIGSERIAL PRIMARY KEY,
+                        session_id TEXT NOT NULL REFERENCES orchestrator_sessions(session_id) ON DELETE CASCADE,
+                        role TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        tool_name TEXT,
+                        tool_call_id TEXT,
+                        is_error SMALLINT NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    )",
+                )
+                .execute(pool)
+                .await;
+                let _ = sqlx::query(
+                    "CREATE INDEX IF NOT EXISTS idx_orchestrator_messages_session_id ON orchestrator_messages(session_id, id ASC)",
                 )
                 .execute(pool)
                 .await;
