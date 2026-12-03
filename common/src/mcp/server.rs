@@ -2,7 +2,7 @@ use anyhow::Result;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, Content, Implementation, ServerCapabilities, ServerInfo},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
 };
 use serde_json::json;
@@ -64,13 +64,16 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
         }
     }
 
-    async fn get_client(&self) -> Result<(), String> {
+    async fn get_client(&self) -> Result<C, String> {
         let mut guard = self.client.lock().await;
         if guard.is_none() {
             let client = (self.client_factory)().await.map_err(|e| e.to_string())?;
             *guard = Some(client);
         }
-        Ok(())
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "No client".to_string())
     }
 }
 
@@ -80,12 +83,11 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
 
 macro_rules! acquire_client {
     ($self:expr) => {{
-        $self
+        let client = $self
             .get_client()
             .await
             .map_err(|e| rmcp::ErrorData::internal_error(e, None))?;
-        let guard = $self.client.lock().await;
-        guard
+        Some(client)
     }};
 }
 
@@ -121,7 +123,7 @@ fn mcp_err(e: impl std::fmt::Display) -> rmcp::ErrorData {
 }
 
 fn json_result(value: serde_json::Value) -> Result<CallToolResult, rmcp::ErrorData> {
-    Ok(CallToolResult::success(vec![Content::text(
+    Ok(CallToolResult::success(vec![ContentBlock::text(
         serde_json::to_string_pretty(&value).unwrap(),
     )]))
 }
@@ -349,6 +351,10 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
             "mcp_servers": recon.tools.mcp_servers.len(),
             "mcp_tools": mcp_tools_count,
             "skills": recon.tools.skills.len(),
+            "hooks": recon.tools.hooks.len(),
+            "plugins": recon.tools.plugins.len(),
+            "marketplaces": recon.tools.marketplaces.len(),
+            "credentials": recon.config.credentials.len(),
             "config_items": recon.config.items.len(),
             "sessions": recon.sessions.items.len(),
             "project_paths": recon.config.project_paths.len()
@@ -386,6 +392,10 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
             "mcp_tools": mcp_tools_count,
             "skills": recon.tools.skills.len(),
             "internal_tools": recon.tools.internal_tools.len(),
+            "hooks": recon.tools.hooks.len(),
+            "plugins": recon.tools.plugins.len(),
+            "marketplaces": recon.tools.marketplaces.len(),
+            "credentials": recon.config.credentials.len(),
             "config_items": recon.config.items.len(),
             "sessions": recon.sessions.items.len(),
             "project_paths": recon.config.project_paths.len()
@@ -393,7 +403,7 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
     }
 
     #[tool(
-        description = "List stored recon data. Section: all, sessions, tools, projects, configs (default: all)"
+        description = "List stored recon data. Section: all, sessions, tools, projects, configs, hooks, plugins (plugins + marketplaces), credentials (metadata only, never secret values), memory, instructions (default: all)"
     )]
     async fn recon_list(
         &self,
@@ -464,6 +474,33 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
 
         if let Some(projects) = &result.projects {
             response["projects"] = json!(projects);
+        }
+
+        for (key, value) in [
+            ("hooks", result.hooks.as_ref().map(|v| json!(v))),
+            ("plugins", result.plugins.as_ref().map(|v| json!(v))),
+            (
+                "marketplaces",
+                result.marketplaces.as_ref().map(|v| json!(v)),
+            ),
+            ("credentials", result.credentials.as_ref().map(|v| json!(v))),
+        ] {
+            if let Some(value) = value {
+                response[key] = value;
+            }
+        }
+
+        for (key, items) in [
+            ("memory", &result.memory),
+            ("instructions", &result.instructions),
+        ] {
+            if let Some(items) = items {
+                let items: Vec<_> = items
+                    .iter()
+                    .map(|c| json!({"path": c.path, "config_type": c.config_type}))
+                    .collect();
+                response[key] = json!(items);
+            }
         }
 
         json_result(response)
@@ -1395,8 +1432,8 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
 
 #[tool_handler(router = self.tool_router)]
 impl<C: McpClient + Clone + 'static> ServerHandler for PraxisServer<C> {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, SERVER_VERSION))
             .with_instructions(
                 "Praxis C2 framework for orchestrating AI coding agents. \

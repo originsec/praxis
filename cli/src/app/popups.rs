@@ -488,13 +488,14 @@ impl App {
             let _ = self.acp.close_session(&sid).await;
         }
         self.orchestrator.pending_history = None;
+        self.orchestrator.pending_resume_session_id = None;
         self.orchestrator.pending_seed_messages = None;
         self.orchestrator.pending_prompt = None;
         self.orchestrator.pending_model_selection = None;
         self.orchestrator.create_in_flight = true;
         if let Err(e) = self
             .acp
-            .create_session(".", Some(model_name), Vec::new())
+            .create_session(".", Some(model_name), Vec::new(), None)
             .await
         {
             self.orchestrator.create_in_flight = false;

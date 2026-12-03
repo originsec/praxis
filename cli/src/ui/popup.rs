@@ -31,7 +31,7 @@ pub fn render(f: &mut Frame, popup: &Popup) {
 pub fn render_confirm(f: &mut Frame, confirm: &crate::app::ConfirmAction) {
     let is_info = matches!(confirm.action, crate::app::ConfirmKind::Info);
     let width = (confirm.message.len() as u16 + 8)
-        .min(f.area().width - 4)
+        .min(f.area().width.saturating_sub(4))
         .max(36);
     let height = 7;
     let area = centered_rect_fixed(width, height, f.area());
@@ -136,12 +136,11 @@ pub fn render_add_remote_node_form(f: &mut Frame, area: Rect, form: &AddRemoteNo
         let label = format!("{:<14}", AddRemoteNodeForm::field_label(idx));
 
         if editing {
-            let cursor_byte = text
-                .char_indices()
-                .nth(cursor_pos)
-                .map(|(i, _)| i)
-                .unwrap_or(text.len());
-            let (before, after) = text.split_at(cursor_byte.min(text.len()));
+            let mut cursor_byte = cursor_pos.min(text.len());
+            while cursor_byte > 0 && !text.is_char_boundary(cursor_byte) {
+                cursor_byte -= 1;
+            }
+            let (before, after) = text.split_at(cursor_byte);
             Line::from(vec![
                 Span::styled(
                     prefix,
@@ -226,7 +225,9 @@ fn render_list_select(f: &mut Frame, popup: &Popup, title: &str) {
         .map(|(_, item)| item.label.len() + item.description.len() + 4)
         .max()
         .unwrap_or(30);
-    let width = (max_label_width as u16 + 6).min(f.area().width - 4).max(36);
+    let width = (max_label_width as u16 + 6)
+        .min(f.area().width.saturating_sub(4))
+        .max(36);
 
     let area = centered_rect_fixed(width, height, f.area());
     let body = chrome::modal_panel(f, area, title, "esc");
@@ -240,7 +241,9 @@ fn render_command_palette(f: &mut Frame, popup: &Popup) {
 
     let bottom_offset = 5u16;
     let y = f.area().height.saturating_sub(bottom_offset + height);
-    let width = (f.area().width / 2).max(36).min(f.area().width - 4);
+    let width = (f.area().width / 2)
+        .max(36)
+        .min(f.area().width.saturating_sub(4));
     let x = 2;
 
     let area = Rect::new(x, y, width, height);
@@ -249,7 +252,7 @@ fn render_command_palette(f: &mut Frame, popup: &Popup) {
 }
 
 fn render_save_session(f: &mut Frame, popup: &Popup) {
-    let width = 64u16.min(f.area().width - 4).max(40);
+    let width = 64u16.min(f.area().width.saturating_sub(4)).max(40);
     let height = 6u16;
     let area = centered_rect_fixed(width, height, f.area());
 

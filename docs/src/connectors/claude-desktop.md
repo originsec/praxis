@@ -107,6 +107,15 @@ Cowork is a mode inside Claude Desktop, not a separate app, so it is covered her
 
 The session tree is walked at most five levels deep. Credential and secret files in userData (`host-creds-*.json`, `ccd-session-secrets/`) are not reported. Cowork's VM images (`vm_bundles/`) are not reported either. Remote connectors are account-level and don't appear on disk.
 
+Desktop extensions (`.mcpb`, formerly `.dxt`) under `Claude Extensions/<id>/`
+are listed as plugins using their `manifest.json` name and version; an
+explicit `isEnabled: false` in `Claude Extensions Settings/<id>.json` marks
+one disabled. That settings shape comes from community reverse engineering
+and is not verified.
+
+Credential metadata reports whether `config.json` holds the OAuth token cache
+(`oauth:tokenCacheV2`, an Electron safeStorage blob), without reading it.
+
 ## Known Issues
 
 - **Session creation is slow** (~15-20s) due to UIA menu navigation, Inspector dialog dismissal, and CDP connection handshake

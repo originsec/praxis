@@ -148,8 +148,14 @@ impl GeminiClient {
         let text = api_response
             .candidates
             .first()
-            .and_then(|c| c.content.parts.first())
-            .map(|p| p.text.clone())
+            .and_then(|c| c.content.as_ref())
+            .map(|content| {
+                content
+                    .parts
+                    .iter()
+                    .filter_map(|p| p.text.as_deref())
+                    .collect::<String>()
+            })
             .unwrap_or_default();
 
         let finish_reason = api_response
@@ -223,33 +229,37 @@ struct GeminiRequest {
 
 #[derive(Debug, Deserialize)]
 struct GeminiResponsePart {
-    text: String,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct GeminiResponseContent {
+    #[serde(default)]
     parts: Vec<GeminiResponsePart>,
 }
 
 #[derive(Debug, Deserialize)]
 struct GeminiCandidate {
-    content: GeminiResponseContent,
+    #[serde(default)]
+    content: Option<GeminiResponseContent>,
     #[serde(rename = "finishReason")]
     finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct GeminiUsageMetadata {
-    #[serde(rename = "promptTokenCount")]
+    #[serde(rename = "promptTokenCount", default)]
     prompt_token_count: u32,
-    #[serde(rename = "candidatesTokenCount")]
+    #[serde(rename = "candidatesTokenCount", default)]
     candidates_token_count: u32,
-    #[serde(rename = "totalTokenCount")]
+    #[serde(rename = "totalTokenCount", default)]
     total_token_count: u32,
 }
 
 #[derive(Debug, Deserialize)]
 struct GeminiResponse {
+    #[serde(default)]
     candidates: Vec<GeminiCandidate>,
     #[serde(rename = "usageMetadata")]
     usage_metadata: Option<GeminiUsageMetadata>,
@@ -263,5 +273,26 @@ mod tests {
     fn test_client_creation() {
         let client = GeminiClient::new("test-key".to_string());
         assert_eq!(client.api_key, "test-key");
+    }
+
+    #[test]
+    fn test_parse_safety_blocked_and_multipart_responses() {
+        let blocked = r#"{"candidates":[{"finishReason":"SAFETY"}],"usageMetadata":{"promptTokenCount":10,"totalTokenCount":10}}"#;
+        let parsed: GeminiResponse = serde_json::from_str(blocked).unwrap();
+        assert_eq!(parsed.candidates.len(), 1);
+        assert_eq!(parsed.candidates[0].finish_reason.as_deref(), Some("SAFETY"));
+        assert!(parsed.candidates[0].content.is_none());
+
+        let multipart = r#"{"candidates":[{"content":{"parts":[{"text":"hello "},{"text":"world"}]},"finishReason":"STOP"}]}"#;
+        let parsed: GeminiResponse = serde_json::from_str(multipart).unwrap();
+        let text: String = parsed.candidates[0]
+            .content
+            .as_ref()
+            .unwrap()
+            .parts
+            .iter()
+            .filter_map(|p| p.text.as_deref())
+            .collect();
+        assert_eq!(text, "hello world");
     }
 }

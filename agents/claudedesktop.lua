@@ -398,6 +398,42 @@ local function run_session_close(state)
 end
 
 --
+-- Desktop extensions (.mcpb, formerly .dxt) unpack into "Claude
+-- Extensions/<id>/manifest.json". Per-extension state lives in "Claude
+-- Extensions Settings/<id>.json"; an explicit isEnabled = false there marks
+-- the extension disabled, otherwise an installed extension is treated as
+-- enabled.
+--
+
+local function discover_extensions(home, _project_paths)
+  local found = { plugins = {} }
+  for _, rel in ipairs(config_roots()) do
+    local base = praxis.path_join({ home, rel })
+    local ext_dir = praxis.path_join({ base, "Claude Extensions" })
+    if praxis.path_is_dir(ext_dir) then
+      for _, entry in ipairs(praxis.read_dir(ext_dir) or {}) do
+        if entry.is_dir then
+          local manifest = helpers.parse_json(praxis.read_file(
+            praxis.path_join({ entry.path, "manifest.json" }))) or {}
+          local settings = helpers.parse_json(praxis.read_file(praxis.path_join({
+            base, "Claude Extensions Settings", entry.name .. ".json",
+          }))) or {}
+          table.insert(found.plugins, {
+            name = type(manifest.name) == "string" and manifest.name or entry.name,
+            version = type(manifest.version) == "string" and manifest.version or nil,
+            source = "extension",
+            enabled = settings.isEnabled ~= false,
+            scope = "user",
+            path = entry.path,
+          })
+        end
+      end
+    end
+  end
+  return found
+end
+
+--
 -- Cowork (the agentic mode inside Claude Desktop) keeps local-mode state
 -- under <userData>/local-agent-mode-sessions/<account>/<org>/: one
 -- local_<uuid>.json per session, plus scheduled tasks, account settings and
@@ -571,6 +607,18 @@ local function build_recon_config()
       -- return path == WORKING_DIR_CODE or path == WORKING_DIR_CHAT
       return path == WORKING_DIR_CHAT
     end,
+
+    plugin_discovery = discover_extensions,
+
+    --
+    -- The OAuth token cache in config.json is an Electron safeStorage blob
+    -- (DPAPI / Keychain wrapped); only its presence is reported.
+    --
+
+    credentials = {
+      { path = praxis.path_join({ config_roots()[1], "config.json" }), kind = "encrypted_store",
+        require_any = true, presence = { "oauth:tokenCacheV2", "oauth:tokenCache" } },
+    },
 
     session_discovery = discover_cowork_sessions,
     skill_discovery = discover_skills,
