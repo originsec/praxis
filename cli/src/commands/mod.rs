@@ -1,3 +1,4 @@
+pub mod mission;
 pub mod agent;
 pub mod connector;
 pub mod exposure;

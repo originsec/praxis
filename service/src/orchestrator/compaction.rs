@@ -174,6 +174,7 @@ pub(super) fn render_transcript(messages: &[Message], max_chars: usize) -> Strin
             let label = match m.role {
                 Role::User if is_turn_start(m) => "Operator",
                 Role::User => "Tool results",
+                Role::Tool => "Tool results",
                 Role::Assistant => "Orchestrator",
                 Role::System => "System",
             };

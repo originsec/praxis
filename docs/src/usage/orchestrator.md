@@ -24,7 +24,7 @@ If the MCP server is not enabled when you start a session, you'll see an error m
 
 ## Sessions and State
 
-Orchestrator sessions are **persisted server-side** in the service database (`orchestrator_sessions` and `orchestrator_messages`), recording user prompts, assistant responses, tool calls/results, and token usage. [Playbooks](#playbooks) and [engagement memory](#engagement-memory) also persist on the service. This allows sessions to be listed, inspected, and resumed across disconnects or different machines, and queried via the `OrchestratorSessionLogs` KQL table.
+Orchestrator sessions are **persisted server-side** in the service database (`orchestrator_sessions` and `orchestrator_messages`), recording user prompts, assistant responses, tool calls/results, and token usage. [Playbooks](#playbooks), [engagement memory](#engagement-memory), and [durable missions](./missions.md) also persist on the service. This allows sessions to be listed, inspected, and resumed across disconnects or different machines, and queried via the `OrchestratorSessionLogs` KQL table.
 
 - **TUI (`praxis`)** — One active session per TUI process, also mirrored locally to `~/.praxis/sessions/<session_id>.json`:
   - `praxis --continue` resumes the most recent session from the service (falling back to local storage).
@@ -43,8 +43,8 @@ truncated.
 
 The Orchestrator has access to all Praxis MCP tools:
 
-- **Node management** — List nodes, select nodes, reset nodes
-- **Agent control** — List agents, run recon (static and semantic), query stored recon data (sessions, projects, tools, configs)
+- **Node management** — List nodes, select nodes, request info updates, reset nodes
+- **Agent control** — List agents, target agents explicitly, run recon (static and semantic), query stored recon data (sessions, projects, tools, configs)
 - **Sessions** — Create sessions, send prompts, close sessions
 - **Operations and chains** — List, create, run, monitor, cancel and delete operations; create chains
 - **Triggers** — Create, list, toggle and delete chain triggers
@@ -139,7 +139,8 @@ The Orchestrator can break complex tasks into steps and show progress via the `r
 When the model requests several independent tool calls in one response, the
 Orchestrator runs them **concurrently** and returns all results together
 before the next model turn. Dependent steps still run across turns (call
-prerequisites first, wait for results, then continue).
+prerequisites first, wait for results, then continue). Calls are never executed
+from an incomplete or failed model stream.
 
 This is useful for fan-out work such as listing nodes and available operations at the same time, or queueing `op_run` against several nodes in one step.
 
@@ -298,7 +299,7 @@ to new sessions (`/clear`).
 | Context Budget (tokens) | `llm_orchestrator_context_budget` | `100000` | Compaction threshold (minimum 4000) |
 | Orchestrator Max Tokens (LLM tab) | `llm_orchestrator_max_tokens` | `25000` | Output cap per model response |
 
-## Model Recommendations
+## Model Compatibility
 
 The Orchestrator needs a model that uses tools reliably over long, multi-step
 tasks. Current recommendations (model names from each provider's
@@ -368,7 +369,7 @@ later as an opaque error on your first prompt). If you see this:
 
 ### Tools not executing
 
-- Ensure you're using a capable model (see recommendations above)
+- Check that the selected model supports the configured tool protocol (see compatibility above)
 - Check the tool execution results for error messages
 - Verify nodes are connected and agents are available
 - If the model writes tool calls as text instead of calling them, set

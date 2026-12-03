@@ -1,5 +1,7 @@
 use std::pin::Pin;
 
+use super::wire::{self, Format};
+use crate::ai::{ChatCompletionDelta, ChatCompletionRequest, ChatCompletionResponse};
 use anyhow::{Result, anyhow};
 use async_stream::try_stream;
 use futures_core::Stream;
@@ -12,16 +14,11 @@ use crate::ai::stream::{
     StreamEvent, StreamEventStream, assistant_message, parse_tool_arguments, sse_data_lines,
 };
 use crate::ai::types::{
-    ChatCompletionChoice, ChatCompletionDelta, ChatCompletionRequest, ChatCompletionResponse,
-    Content, ContentPart, Message, Role, Tool, Usage,
+    ChatCompletionChoice, Content, ContentPart, Message, Role, Tool, Usage,
 };
 
-const OPENAI_API_URL: &str = "https://api.openai.com/v1/chat/completions";
+const API_URL: &str = "https://api.openai.com/v1/chat/completions";
 
-/// OpenAI-compatible API client
-///
-/// This client works with OpenAI and any OpenAI-compatible API by configuring
-/// a custom base URL.
 pub struct OpenAIClient {
     api_key: String,
     base_url: String,
@@ -29,28 +26,21 @@ pub struct OpenAIClient {
 }
 
 impl OpenAIClient {
-    /// Create a new OpenAI client
     pub fn new(api_key: String) -> Self {
         Self {
             api_key,
-            base_url: OPENAI_API_URL.to_string(),
+            base_url: API_URL.into(),
             http_client: reqwest::Client::new(),
         }
     }
 
-    /// Create a client with a custom base URL (for OpenAI-compatible APIs)
     pub fn with_base_url(api_key: String, base_url: String) -> Self {
-        //
-        // Ensure the URL ends with /chat/completions.
-        //
+        let base_url = base_url.trim_end_matches('/');
         let url = if base_url.ends_with("/chat/completions") {
-            base_url
-        } else if base_url.ends_with('/') {
-            format!("{}chat/completions", base_url)
+            base_url.to_string()
         } else {
-            format!("{}/chat/completions", base_url)
+            format!("{base_url}/chat/completions")
         };
-
         Self {
             api_key,
             base_url: url,
@@ -58,7 +48,15 @@ impl OpenAIClient {
         }
     }
 
-    /// Send a chat completion request
+    fn request(&self, request: &ChatCompletionRequest, streaming: bool) -> reqwest::RequestBuilder {
+        let body = wire::request_body(request, Format::OpenAI, streaming);
+        tracing::debug!(target: "common::ai::provider", provider = "OpenAI", body = %body, "AI request");
+        self.http_client
+            .post(&self.base_url)
+            .bearer_auth(&self.api_key)
+            .json(&body)
+    }
+
     pub async fn chat_completion(
         &self,
         request: ChatCompletionRequest,
@@ -105,48 +103,15 @@ impl OpenAIClient {
         Ok(convert_response(api_response))
     }
 
-    /// Send a streaming chat completion request.
-    ///
-    /// Returns a stream of ChatCompletionDelta chunks. The final chunk
-    /// will have finish_reason set and may include usage stats.
     pub fn chat_completion_stream(
         &self,
         request: ChatCompletionRequest,
     ) -> Pin<Box<dyn Stream<Item = Result<ChatCompletionDelta>> + Send + '_>> {
-        let body = self.build_request(&request, true);
-
-        let base_url = self.base_url.clone();
-        log_provider_request("OpenAI", &base_url, &body);
-
-        Box::pin(try_stream! {
-            let response = self
-                .http_client
-                .post(&self.base_url)
-                .header("Authorization", format!("Bearer {}", self.api_key))
-                .header("Content-Type", "application/json")
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| anyhow!("HTTP request failed: {}", e))?;
-
-            let response = check_response_status(response).await?;
-
-            tracing::debug!(
-                target: "common::ai::provider",
-                "OpenAI stream response start from {} (status {})",
-                base_url,
-                response.status()
-            );
-
-            for await delta in parse_sse_stream(response) {
+        Box::pin(async_stream::try_stream! {
+            let response = wire::checked(self.request(&request, true).send().await?).await?;
+            for await delta in wire::stream(response, Format::OpenAI) {
                 yield delta?;
             }
-
-            tracing::debug!(
-                target: "common::ai::provider",
-                "OpenAI stream response end from {}",
-                base_url
-            );
         })
     }
 
@@ -302,6 +267,14 @@ fn convert_messages(messages: &[Message]) -> Vec<OpenAIMessage> {
                 if !text.is_empty() {
                     out.push(OpenAIMessage::text(msg.role.as_str(), text));
                 }
+            }
+            Role::Tool => {
+                out.push(OpenAIMessage {
+                    role: "tool".to_string(),
+                    content: Some(text),
+                    tool_calls: Vec::new(),
+                    tool_call_id: msg.tool_call_id.clone(),
+                });
             }
         }
     }
@@ -615,6 +588,8 @@ fn parse_sse_stream(
                 Some(choice) => {
                     yield ChatCompletionDelta {
                         content: choice.delta.content.clone().unwrap_or_default(),
+                        tool_calls: Vec::new(),
+                        provider_data: None,
                         finish_reason: choice.finish_reason.clone(),
                         usage,
                     };
@@ -627,6 +602,8 @@ fn parse_sse_stream(
                 None if usage.is_some() => {
                     yield ChatCompletionDelta {
                         content: String::new(),
+                        tool_calls: Vec::new(),
+                        provider_data: None,
                         finish_reason: None,
                         usage,
                     };
@@ -820,6 +797,22 @@ struct OpenAIResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_urls_keep_chat_completions_endpoint() {
+        for base in [
+            "https://example.invalid/v1",
+            "https://example.invalid/v1/",
+            "https://example.invalid/v1/chat/completions",
+            "https://example.invalid/v1/chat/completions/",
+        ] {
+            let client = OpenAIClient::with_base_url("test".into(), base.into());
+            assert_eq!(
+                client.base_url,
+                "https://example.invalid/v1/chat/completions"
+            );
+        }
+    }
 
     #[test]
     fn test_stream_chunk_deserializes_error_envelope() {

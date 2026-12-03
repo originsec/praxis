@@ -1,13 +1,17 @@
+use std::pin::Pin;
+
 use anyhow::{Result, anyhow};
 use async_stream::try_stream;
+use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::wire::{self, Format};
 use crate::ai::stream::{StreamEvent, StreamEventStream, assistant_message, sse_data_lines};
 use crate::ai::types::{
-    ChatCompletionChoice, ChatCompletionRequest, ChatCompletionResponse, Content, ContentPart,
-    Role, Tool, Usage,
+    ChatCompletionChoice, ChatCompletionDelta, ChatCompletionRequest, ChatCompletionResponse,
+    Content, ContentPart, Role, Tool, Usage,
 };
 
 const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -22,16 +26,44 @@ const SYNTHETIC_ID_PREFIX: &str = "gcall_";
 /// Google Gemini API client
 pub struct GeminiClient {
     api_key: String,
+    base_url: String,
     http_client: reqwest::Client,
 }
 
 impl GeminiClient {
-    /// Create a new Gemini client
     pub fn new(api_key: String) -> Self {
         Self {
             api_key,
+            base_url: GEMINI_API_BASE.into(),
             http_client: reqwest::Client::new(),
         }
+    }
+
+    fn request(&self, request: &ChatCompletionRequest, streaming: bool) -> reqwest::RequestBuilder {
+        let body = wire::request_body(request, Format::Gemini, streaming);
+        tracing::debug!(target: "common::ai::provider", provider = "Gemini", body = %body, "AI request");
+        let method = if streaming {
+            "streamGenerateContent?alt=sse"
+        } else {
+            "generateContent"
+        };
+        let url = format!("{}/{}:{method}", self.base_url, request.model);
+        self.http_client
+            .post(url)
+            .header("x-goog-api-key", &self.api_key)
+            .json(&body)
+    }
+
+    pub fn chat_completion_stream(
+        &self,
+        request: ChatCompletionRequest,
+    ) -> Pin<Box<dyn Stream<Item = Result<ChatCompletionDelta>> + Send + '_>> {
+        Box::pin(async_stream::try_stream! {
+            let response = wire::checked(self.request(&request, true).send().await?).await?;
+            for await delta in wire::stream(response, Format::Gemini) {
+                yield delta?;
+            }
+        })
     }
 
     async fn send(
@@ -165,7 +197,7 @@ fn build_request(request: &ChatCompletionRequest) -> GeminiRequest {
                 system_instruction = Some(msg.joined_text());
                 continue;
             }
-            Role::User => "user",
+            Role::User | Role::Tool => "user",
             Role::Assistant => "model",
         };
         let parts: Vec<GeminiPart> = match &msg.content {

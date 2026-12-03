@@ -90,6 +90,7 @@ pub const WEBHOOK_SERVER_DEFAULT_PORT: u16 = 8588;
 
 /// All recognized config keys for validation purposes.
 pub const KNOWN_CONFIG_KEYS: &[&str] = &[
+    "llm_orchestrator_native_tools",
     LLM_MODEL_DEFINITIONS,
     LLM_FEATURE_SEMANTIC_PARSER,
     LLM_FEATURE_TRAFFIC_PARSER,

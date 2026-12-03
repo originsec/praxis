@@ -5,7 +5,7 @@ use common::{PlanStep, PlanStepStatus};
 use rmcp::model::{CallToolRequestParams, ContentBlock};
 use serde_json::{Value, json};
 
-pub(super) fn get_local_tool_definitions() -> Vec<Tool> {
+pub(crate) fn get_local_tool_definitions() -> Vec<Tool> {
     vec![
         Tool {
             name: "wait".to_string(),
@@ -61,7 +61,7 @@ pub(super) fn get_local_tool_definitions() -> Vec<Tool> {
     ]
 }
 
-pub(super) async fn execute_local_tool(tool_name: &str, tool_input: &Value) -> Option<String> {
+pub(crate) async fn execute_local_tool(tool_name: &str, tool_input: &Value) -> Option<String> {
     match tool_name {
         "wait" => {
             let seconds = tool_input
@@ -132,7 +132,7 @@ pub(super) async fn execute_local_tool(tool_name: &str, tool_input: &Value) -> O
     }
 }
 
-pub(super) async fn execute_mcp_tool(
+pub(crate) async fn execute_mcp_tool(
     peer: &rmcp::service::Peer<rmcp::RoleClient>,
     tool_name: &str,
     tool_input: &Value,
@@ -181,7 +181,7 @@ pub(super) async fn execute_mcp_tool(
 // a logical failure even when the transport call itself succeeded.
 //
 
-pub(super) fn result_is_error(result: &str) -> bool {
+pub(crate) fn result_is_error(result: &str) -> bool {
     serde_json::from_str::<Value>(result)
         .ok()
         .and_then(|v| v.get("status").and_then(|s| s.as_str()).map(str::to_string))

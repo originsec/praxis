@@ -4,6 +4,7 @@ mod delegate;
 mod engine;
 mod markers;
 mod memory;
+pub mod mission_engine;
 mod playbooks;
 mod tools;
 
@@ -35,7 +36,10 @@ use compaction::{CompactionOutcome, maybe_compact};
 use engine::{AiSettings, LoopOutcome, Scope, SessionCtx, run_loop};
 
 pub use playbooks::seed_builtin_playbooks;
-use tools::{convert_mcp_tools, get_local_tool_definitions};
+pub(crate) use tools::{
+    execute_local_tool, execute_mcp_tool, get_local_tool_definitions, result_is_error,
+};
+use tools::convert_mcp_tools;
 
 const ORCHESTRATOR_PROMPT: &str = include_str!("../prompts/orchestrator.prompt");
 
@@ -137,7 +141,7 @@ impl OrchestratorManager {
     // session/new calls hit this cache (warm path for /clear).
     //
 
-    async fn ensure_shared_mcp(
+    pub(crate) async fn ensure_shared_mcp(
         &self,
         mcp_port: u16,
     ) -> Result<(rmcp::service::Peer<rmcp::RoleClient>, Vec<Tool>), String> {
