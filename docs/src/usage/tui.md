@@ -59,7 +59,9 @@ sessions left alive from previous runs or other clients.
 
 The recon overlay opens as a full-screen modal from the Nodes detail
 pane. It is a hierarchical browser (expand/collapse groups, filter bar,
-detail pane) with three tabs: **Config**, **Tools**, and **Sessions**.
+detail pane) with three tabs: **Config** (config groups plus a
+metadata-only `credentials` group), **Tools** (MCP servers, skills,
+hooks, plugins, marketplaces, internal tools), and **Sessions**.
 See [Reconnaissance](./recon.md#running-recon) for the result contents
 and refresh behavior.
 
@@ -89,6 +91,13 @@ seconds. Cached recon data appears instantly on re-open.
 Press `Ctrl+E` on a Config leaf to open the selected file in
 `$VISUAL`/`$EDITOR`; on a clean exit with changes, the new contents are
 written back to the node and the detail pane refreshes.
+
+On Windows, save to the opened temporary file, close the editor, then press
+Enter at the terminal prompt to apply your changes. This also applies to
+other external-editor actions (queries, scripts, prompts, and intercept
+targets). The prompt keeps the file available when Notepad hands it to an
+existing window and its launcher exits early. Do not use Save As to another
+path; the TUI reads back the file it opened.
 
 ## Intercept (`Ctrl+T`)
 
@@ -125,6 +134,10 @@ under [CLI — Traffic Interception](./cli.md#available-commands).
 | `b` | Cycle body render mode: pretty → raw → hex |
 | `y` | Copy selected URL |
 | `m` | Jump to Matches for the selected traffic row |
+
+Rows the node classified as MCP JSON-RPC are prefixed with an
+`MCP <method> <name>` badge in the URL column (red when the response was
+an error) — see [MCP Traffic Classification](./interception.md#mcp-traffic-classification).
 
 Request and response bodies arrive via a second fetch on selection to
 keep the broadcast payload small — large bodies load within a few
@@ -236,7 +249,7 @@ orthogonal line connectors between ports. It is mouse-first but fully usable
 from the keyboard for core authoring actions.
 
 - **Canvas** — drag a block by its body to move it (drag starts only after a small movement threshold so a plain click does not nudge the block); drag empty space to pan; the mouse wheel scrolls vertically. Block positions persist in `ChainDefinitionInput.positions` so each chain remembers its layout.
-- **Ports** — every block exposes filled circles `●` on its left (input) and right (output) edges. Ports and connector segments hit-test with a multi-cell tolerance. Click an output port and drag to an input port on another block to create a connection. A rubber-band line follows the cursor while you drag. Loop outputs are labeled `r` (retry / port 0) and `x` (exit / port 1).
+- **Ports** — every block exposes filled circles `●` on its left (input) and right (output) edges. Ports and connector segments hit-test with a multi-cell tolerance. Click an output port and drag to an input port on another block to create a connection. A rubber-band line follows the cursor while you drag. Loop outputs are labeled `r` (repeat / port 0) and `x` (exit / port 1).
 - **Selection** — single-click a block or connector segment to select it. `Enter` or double-click opens the **properties modal** for that selection.
 - **Properties modal** — for blocks: click fields to edit inline; prompts and tool params accept multi-line input (`Shift+Enter` inserts a newline); pickers for operation / model / tool / payload / session group; kind cycler `◂ Kind ▸` only among body kinds (Trigger and Termination stay fixed); memory mode store/retrieve; session group + per-block config (max runtime, YOLO, working dir, require-all-inputs). For connections: condition cycler toggles `any` / `on success` / `on failure` (also shown as ✓/✗ glyphs on the edge); `c` cycles condition when a connection is selected.
 - **Header strip** — `Name`, `Category`, `Timeout`, and `Description` at the top; click to edit. Incomplete blocks show a `!` badge on the canvas; save rejects invalid graphs with a clear error list.
@@ -270,7 +283,13 @@ In the trigger form, `↑/↓` or `Tab`/`Shift+Tab` move between fields, `←/�
 ## Settings (`Ctrl+S`)
 
 Configuration management:
-- **LLM** — model definitions, provider selection, API keys, feature assignment (orchestrator, documentation helper, semantic ops, semantic parser, traffic parser), and the Traffic Parser body limit
+- **LLM** — model definitions, provider selection, API keys, feature assignment (orchestrator, documentation helper, semantic ops, semantic parser, traffic parser, connector author), and the Traffic Parser body limit
+- **Agents** — the Praxis Agent settings and the Lua connector scripts. `Space` toggles a script, `Enter` edits it in `$EDITOR`, `Ctrl+D` deletes it. The LLM-assisted connector actions live here too (see [LLM-Assisted Generation and Repair](../connectors/adding-new.md#llm-assisted-generation-and-repair)):
+  - **✦ Generate connector…** opens a form (node, executable name or path, repair attempts) that drafts a connector for an agent Praxis does not support yet.
+  - `r` on a script opens **Repair…** (node, optional error description, optional executable, repair attempts) and proposes a patched copy.
+  - `v` on a script opens **Validate…**, a dry run on the chosen node.
+
+  Each action opens a review view that streams progress and then shows the dry-run report and the saved script — or, for a repair, a colourised diff (`d` toggles diff/script). `↑/↓`/`PgUp`/`PgDn` scroll, `Esc` cancels a running workflow or closes the view. When the dry run passed, `e` enables the saved draft; for a repair it also disables the original so the two don't collide on the same `short_name`. Drafts whose dry run failed can't be enabled from the review — fix them in `$EDITOR` first.
 - **Service** — MCP server toggle, MCP port, Claude Bridge settings (CCRv1/CCRv2 enable and port configuration), Webhook Listener (enable, bind address, port; applied immediately), logging, log query row limits, prompt timeout
 - **About** — connection info
 
@@ -319,7 +338,10 @@ Mouse interactions work alongside keyboard controls in all windows and popups.
 | `Ctrl+Q` | Quit |
 
 Status bar short labels: `orchestrator · nodes · ops · intercept · logs ·
-settings · help · quit`.
+settings · help · quit`. Navigation hints and their click targets are hidden
+while recon, a modal form, a selection popup, or the terminal captures those
+keys. Close the pane to restore navigation. Other global hints are also
+hidden when their keys are captured; the terminal keeps Help and Quit.
 
 `Ctrl+W` is window-scoped: in Nodes it toggles the Active Sessions
 overlay (or pauses the current chat session).

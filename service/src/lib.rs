@@ -6,6 +6,7 @@ mod agent_chat;
 mod banner;
 mod claude_bridge;
 mod config;
+mod connector_author;
 mod conversions;
 mod database;
 mod dispatch;
@@ -397,7 +398,7 @@ async fn run_main_loop() -> Result<()> {
     // Initialize Orchestrator manager, ACP server, and ACP node proxy.
     // The proxy is constructed first because several managers depend on it.
     //
-    let orchestrator_manager = Arc::new(OrchestratorManager::new());
+    let orchestrator_manager = Arc::new(OrchestratorManager::new(database.clone()));
     let acp_node_proxy = acp_node_proxy::AcpNodeProxy::new();
     let acp_server = Arc::new(acp_server::AcpServer::new(
         orchestrator_manager.clone(),
@@ -489,6 +490,7 @@ async fn run_main_loop() -> Result<()> {
     // Initialize the documentation helper manager.
     //
     let doc_helper_manager = Arc::new(crate::doc_helper::DocHelperManager::new());
+    let connector_author_manager = Arc::new(crate::connector_author::ConnectorAuthorManager::new());
     common::log_info!("Initialized documentation helper manager");
 
     //
@@ -986,6 +988,7 @@ async fn run_main_loop() -> Result<()> {
         chain_executor,
         agent_chat_manager,
         doc_helper_manager,
+        connector_author_manager,
         acp_server,
         acp_node_proxy,
         toolkit_manager,

@@ -342,11 +342,7 @@ fn render_exec_detail(
                     }
                     Some(common::ElementConfig::Transform { .. }) => "Transform".to_string(),
                     Some(common::ElementConfig::GenericPrompt { prompt, .. }) => {
-                        let short = if prompt.len() > 12 {
-                            &prompt[..12]
-                        } else {
-                            prompt
-                        };
+                        let short = common::truncate_str(prompt, 12);
                         format!("\"{}\"", short)
                     }
                     Some(common::ElementConfig::Memory { key, .. }) => format!("Mem:{}", key),
@@ -431,22 +427,14 @@ fn render_exec_detail(
                         )));
                     }
                     Some(common::ElementConfig::GenericPrompt { prompt, .. }) => {
-                        let short = if prompt.len() > 60 {
-                            &prompt[..60]
-                        } else {
-                            prompt
-                        };
+                        let short = common::truncate_str(prompt, 60);
                         lines.push(Line::from(Span::styled(
                             format!("    \"{}\"", short),
                             Style::default().fg(MUTED),
                         )));
                     }
                     Some(common::ElementConfig::Transform { prompt, .. }) => {
-                        let short = if prompt.len() > 60 {
-                            &prompt[..60]
-                        } else {
-                            prompt
-                        };
+                        let short = common::truncate_str(prompt, 60);
                         lines.push(Line::from(Span::styled(
                             format!("    \"{}\"", short),
                             Style::default().fg(MUTED),
@@ -462,7 +450,7 @@ fn render_exec_detail(
                     common::ElementExecutionStatus::Completed { output, .. } => {
                         if !output.is_empty() {
                             let short = if output.len() > 100 {
-                                format!("{}...", &output[..100])
+                                format!("{}...", common::truncate_str(output, 100))
                             } else {
                                 output.clone()
                             };
@@ -566,7 +554,7 @@ pub fn execution_detail_section_at_row(
 
     if let Some(ref result) = op.result {
         let short_result = if result.len() > 40 {
-            format!("{}...", &result[..40])
+            format!("{}...", common::truncate_str(result, 40))
         } else {
             result.replace('\n', " ")
         };

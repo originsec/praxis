@@ -168,6 +168,22 @@ struct ClientState {
     // the event payload, so overlapping requests remain distinguishable.
     //
     doc_helper_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::event::DocHelperEvent>>,
+
+    //
+    // Connector authoring workflows in flight, keyed by request_id. The
+    // entry is removed when the (single) result arrives.
+    //
+    connector_author_subs:
+        HashMap<String, mpsc::UnboundedSender<crate::event::ConnectorAuthorEvent>>,
+
+    //
+    // Persistent server-side orchestrator sessions.
+    //
+    pending_orchestrator_session_list:
+        Option<oneshot::Sender<Vec<common::OrchestratorSessionSummary>>>,
+    pending_orchestrator_session_get:
+        Option<oneshot::Sender<Option<common::OrchestratorSessionDetail>>>,
+    pending_orchestrator_session_delete: Option<oneshot::Sender<bool>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1038,6 +1054,51 @@ impl Client {
                 }
             }
 
+            //
+            // Connector authoring progress and outcome.
+            //
+            ClientDirectMessage::ConnectorAuthorProgress {
+                request_id,
+                message,
+            } => {
+                if let Some(tx) = state.connector_author_subs.get(&request_id) {
+                    let _ = tx.send(crate::event::ConnectorAuthorEvent::Progress {
+                        request_id,
+                        message,
+                    });
+                }
+            }
+            ClientDirectMessage::ConnectorAuthorResult {
+                request_id,
+                outcome,
+            } => {
+                if let Some(tx) = state.connector_author_subs.remove(&request_id) {
+                    let _ = tx.send(crate::event::ConnectorAuthorEvent::Finished {
+                        request_id,
+                        outcome,
+                    });
+                }
+            }
+
+            //
+            // Persistent server-side orchestrator session responses.
+            //
+            ClientDirectMessage::OrchestratorSessionListResponse { sessions } => {
+                if let Some(tx) = state.pending_orchestrator_session_list.take() {
+                    let _ = tx.send(sessions);
+                }
+            }
+            ClientDirectMessage::OrchestratorSessionGetResponse { session } => {
+                if let Some(tx) = state.pending_orchestrator_session_get.take() {
+                    let _ = tx.send(session);
+                }
+            }
+            ClientDirectMessage::OrchestratorSessionDeleteResponse { deleted, .. } => {
+                if let Some(tx) = state.pending_orchestrator_session_delete.take() {
+                    let _ = tx.send(deleted);
+                }
+            }
+
             _ => {}
         }
     }
@@ -1739,11 +1800,105 @@ impl Client {
         .await
     }
 
+    //
+    // Start a connector authoring workflow (generate / repair / validate).
+    // Progress lines and the final outcome arrive on the returned receiver.
+    //
+    pub async fn start_connector_author(
+        &self,
+        request: common::connector_author::ConnectorAuthorRequest,
+    ) -> Result<(
+        String,
+        mpsc::UnboundedReceiver<crate::event::ConnectorAuthorEvent>,
+    )> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.state
+            .lock()
+            .await
+            .connector_author_subs
+            .insert(request_id.clone(), tx);
+        if let Err(e) = self
+            .publish_signal(ClientSignalMessage::ConnectorAuthorStart {
+                client_id: self.client_id.clone(),
+                request_id: request_id.clone(),
+                request,
+            })
+            .await
+        {
+            self.state
+                .lock()
+                .await
+                .connector_author_subs
+                .remove(&request_id);
+            return Err(e);
+        }
+        Ok((request_id, rx))
+    }
+
+    pub async fn cancel_connector_author(&self, request_id: &str) -> Result<()> {
+        self.state
+            .lock()
+            .await
+            .connector_author_subs
+            .remove(request_id);
+        self.publish_signal(ClientSignalMessage::ConnectorAuthorCancel {
+            client_id: self.client_id.clone(),
+            request_id: request_id.to_string(),
+        })
+        .await
+    }
+
     pub async fn send_doc_helper_cancel(&self, request_id: String) -> Result<()> {
         self.publish_signal(ClientSignalMessage::DocHelperCancel {
             client_id: self.client_id.clone(),
             request_id,
         })
+        .await
+    }
+
+    pub async fn list_orchestrator_sessions(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Vec<common::OrchestratorSessionSummary>> {
+        let message = ClientSignalMessage::OrchestratorSessionList {
+            client_id: self.client_id.clone(),
+            limit,
+        };
+        self.request(
+            "orchestrator session list",
+            |s| &mut s.pending_orchestrator_session_list,
+            message,
+        )
+        .await
+    }
+
+    pub async fn get_orchestrator_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<common::OrchestratorSessionDetail>> {
+        let message = ClientSignalMessage::OrchestratorSessionGet {
+            client_id: self.client_id.clone(),
+            session_id: session_id.to_string(),
+        };
+        self.request(
+            "orchestrator session get",
+            |s| &mut s.pending_orchestrator_session_get,
+            message,
+        )
+        .await
+    }
+
+    pub async fn delete_orchestrator_session(&self, session_id: &str) -> Result<bool> {
+        let message = ClientSignalMessage::OrchestratorSessionDelete {
+            client_id: self.client_id.clone(),
+            session_id: session_id.to_string(),
+        };
+        self.request(
+            "orchestrator session delete",
+            |s| &mut s.pending_orchestrator_session_delete,
+            message,
+        )
         .await
     }
 

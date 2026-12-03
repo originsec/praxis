@@ -154,11 +154,13 @@ mod tests {
             config: ReconConfig {
                 items: configs,
                 project_paths: Vec::new(),
+                ..Default::default()
             },
             tools: ReconTools {
                 mcp_servers: servers,
                 skills,
                 internal_tools: Vec::new(),
+                ..Default::default()
             },
             sessions: Default::default(),
         }

@@ -90,7 +90,23 @@ mod tests {
         let targets = parse(default_text()).expect("default file should parse");
         assert!(targets.iter().any(|t| t.agent_short_name == "claudecode"));
         assert!(targets.iter().any(|t| t.agent_short_name == "cursor"));
+        assert!(targets.iter().any(|t| t.agent_short_name == "comet"));
+        assert!(targets.iter().any(|t| t.agent_short_name == "openclaw"));
         assert!(targets.iter().all(|t| !t.domains.is_empty()));
+    }
+
+    #[test]
+    fn codex_target_covers_api_login_and_websocket_paths() {
+        let targets = parse(default_text()).unwrap();
+        let codex = targets
+            .iter()
+            .find(|t| t.agent_short_name == "codex")
+            .unwrap();
+        assert_eq!(
+            codex.domains,
+            ["api.openai.com", "auth.openai.com", "chatgpt.com"]
+        );
+        assert!(codex.url_pattern.is_none());
     }
 
     #[test]

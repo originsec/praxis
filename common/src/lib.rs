@@ -3,12 +3,14 @@ pub mod ai;
 pub mod clear_epoch;
 pub mod client_transport;
 pub mod config;
+pub mod connector_author;
 pub mod id;
 pub mod intercept_match;
 pub mod log_query_schema;
 pub mod logging;
 pub mod mcp;
 pub mod messaging;
+pub mod redact;
 pub mod remote_nodes;
 
 pub use logging::{init as init_logging, is_initialized as is_logging_initialized, send_event};

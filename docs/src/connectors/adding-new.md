@@ -12,13 +12,13 @@ Lua agent scripts live in `agents/` at the project root and are embedded into bi
 
 ### CLI Agents vs Browser-Based Agents
 
-For **CLI agents** (e.g. Claude Code, Gemini CLI), use `praxis.command_run` / `praxis.command_run_handle` to spawn processes and interact via stdin/stdout. For agents that support the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP), use the `praxis.acp_*` APIs for long-lived subprocess sessions with real-time streaming (see [ACP Sessions](#acp-sessions-streaming-agents) below).
+For **CLI agents** (e.g. Claude Code, Codex CLI), use `praxis.command_run` / `praxis.command_run_handle` to spawn processes and interact via stdin/stdout. For agents that support the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP), use the `praxis.acp_*` APIs for long-lived subprocess sessions with real-time streaming (see [ACP Sessions](#acp-sessions-streaming-agents) below).
 
 For **browser-based agents** (e.g. M365 Copilot), use the `praxis.devtools` library and `praxis.cdp_*` native API to drive the agent via Chrome DevTools Protocol. See [DevTools-Based Agents](#devtools-based-agents-browser-automation) below.
 
 ### Script Structure
 
-A Lua connector returns a table with `name`, `short_name`, and callback functions. For CLI agents, follow the same high-level structure used by `agents/gemini.lua`:
+A Lua connector returns a table with `name`, `short_name`, and callback functions. For CLI agents driven one prompt at a time, follow the same high-level structure used by `agents/codex.lua` (agents that speak ACP are simpler still, see [Adding an ACP Harness](#adding-an-acp-harness)):
 
 ```lua
 local helpers = require("praxis.helpers")
@@ -134,9 +134,53 @@ local recon_config = {
 }
 ```
 
+Deeper recon (hooks, memory, plugins, cross-agent skills, instruction
+imports, credential metadata) is also declarative:
+
+```lua
+local recon_config = {
+  -- ...as above...
+  home_configs = {
+    -- `hooks = true` parses the file's top-level `hooks` key; "root"
+    -- treats the whole document (JSON or TOML) as the event map.
+    { path = ".exampleai/settings.json", type = "global_settings", mcp = true, hooks = true },
+    -- Memory files are config items whose type ends in "memory".
+    { path = ".exampleai/memory/*.md", type = "global_memory" },
+    { path = ".exampleai/AGENTS.md", type = "global_instructions" },
+  },
+  -- Hooks in files outside user homes (managed settings), per OS.
+  managed_hooks = {
+    linux = { { path = "/etc/exampleai/managed-settings.json", scope = "managed" } },
+  },
+  -- Agent Skills standard SKILL.md dirs, agent-specific + shared.
+  skill_dirs = {
+    home = { ".exampleai/skills", helpers.SHARED_SKILL_DIRS },
+    project = { ".exampleai/skills", helpers.SHARED_SKILL_DIRS },
+  },
+  -- Follow `@path` imports in *instructions files.
+  instruction_imports = true,
+  -- Credential stores: metadata only. `fields` copies allow-listed
+  -- non-secret scalars; `presence` records `<leaf>_present` flags without
+  -- reading the value. `require_any` drops the entry unless a presence
+  -- path is set (API key embedded in a general config file).
+  credentials = {
+    { path = ".exampleai/auth.json", kind = "oauth_token_file",
+      fields = { email = "account.email", expires_at = "expiresAt" },
+      presence = { "access_token", "refresh_token" } },
+  },
+  credential_env_vars = { "EXAMPLEAI_API_KEY" },
+  credential_discovery = function(home) return {} end, -- e.g. keychain refs
+  -- Installed plugins / marketplaces / plugin-provided hooks.
+  plugin_discovery = function(home, project_paths)
+    return { plugins = {}, marketplaces = {}, hooks = {} }
+  end,
+}
+```
+
 Key points:
 - `recon` receives a context object: `recon = function(ctx) ... end`
-- The result must be shaped as `{ config = { items, project_paths }, tools = { mcp_servers, skills, internal_tools }, sessions = { items } }`. `helpers.run_standard_recon` handles this for the standard pipeline
+- The result must be shaped as `{ config = { items, project_paths, credentials }, tools = { mcp_servers, skills, internal_tools, hooks, plugins, marketplaces }, sessions = { items } }`. `helpers.run_standard_recon` handles this for the standard pipeline
+- **Never put secret values in recon output.** Credential entries carry metadata only; the node additionally runs `CredentialItem::redact` (drops secret-named keys such as `*token`, `*key`, `*secret`, masks secret-looking values) before the result leaves the node. Do not list credential files as `home_configs` — config items are readable through `recon_config_read`
 - Semantic recon (driven by `ctx.is_semantic`) populates `tools.internal_tools` by interrogating the agent through `config.session_fns`
 - Avoid mutable global process state; return `process_path` from `fingerprint` and consume it via `ctx.process_path`
 - **Every ACP session gets its own Lua VM** loaded from compiled bytecode, so Lua globals are not shared between sessions. Keep all per-session state in the `state` table returned by `create_session` — do not stash it in module-level Lua variables expecting to read it back in `session_transact`.
@@ -192,7 +236,7 @@ OS resolution: `tbl[os_name] or tbl.default or {}` where `os_name` is `"linux"`,
 
 The `praxis` global provides:
 
-- **Filesystem**: `path_exists`, `path_join`, `path_is_dir`, `path_parent`, `read_file`, `read_dir`, `write_file`, `remove_dir`, `walk_files`, `glob_files`, `count_file_lines`, `extract_user_home`
+- **Filesystem**: `path_exists`, `path_join`, `path_is_dir`, `path_stat` (`{ is_dir, size, modified_unix, mode }` or nil), `path_parent`, `read_file`, `read_dir`, `write_file`, `remove_dir`, `walk_files`, `glob_files`, `count_file_lines`, `extract_user_home`
 - **Commands**: `command_run`, `command_run_handle`, `command_abort_handle`
 - **ACP**: `acp_start`, `acp_create_session`, `acp_prompt`, `acp_cancel`, `acp_is_alive`, `acp_close`
 - **Environment**: `os_name`, `user_homes`, `env_get`, `expand_path`
@@ -203,7 +247,9 @@ The `praxis` global provides:
 
 This list is not exhaustive — see `node/src/agent_connectors/lua/runtime.rs` for every registered function.
 
-The `helpers` module (`require("praxis.helpers")`) provides `find_executable`, `expand_path`, `starts_with`, `ends_with`, `dedup`, `parse_json`, `parse_toml`, `user_homes_with_dir`, `for_each_user_home_coalesce`, `run_standard_recon`, `collect_configs`, `extract_mcp_servers`, `make_verify_version_flag`, `has_any_env_var`, `subprocess_session`, `discover_command_skills`, `discover_skill_md_skills`, `dedup_skills`, `auth_via_env_or_files`, `resolve_working_dir`, `discover_jsonl_sessions`, `find_latest_session_file`, `add_config_if_exists`, `find_project_directories`, `parse_frontmatter_field`, `first_meaningful_line`, `strip_extension`, and parser helpers such as `parse_mcp_from_json`, `parse_mcp_from_json_flexible`, and `parse_mcp_from_toml`. This list is also not exhaustive — see `node/src/agent_connectors/lua/lib/helpers.lua` for the complete set.
+The `helpers` module (`require("praxis.helpers")`) provides `find_executable`, `expand_path`, `starts_with`, `ends_with`, `dedup`, `parse_json`, `parse_jsonc`, `parse_json5` (comments, trailing commas, unquoted keys, single quotes), `parse_toml`, `find_macos_app` / `macos_plist_value` (app bundles located and verified by `CFBundleIdentifier`), `windows_appx_package` (MSIX install location and version), `windows_file_version`, `user_homes_with_dir`, `for_each_user_home_coalesce`, `run_standard_recon`, `collect_configs`, `extract_mcp_servers`, `make_verify_version_flag`, `has_any_env_var`, `subprocess_session`, `acp_session`, `discover_command_skills`, `discover_skill_md_skills`, `discover_dot_dir_skills`, `dedup_skills`, `auth_via_env_or_files`, `resolve_working_dir`, `discover_jsonl_sessions`, `find_latest_session_file`, `project_paths_from_sessions`, `sqlite_json_rows`, `add_config_if_exists`, `find_project_directories`, `parse_frontmatter_field`, `first_meaningful_line`, `strip_extension`, recon-depth helpers (`parse_hooks`, `collect_file_hooks`, `discover_skill_dirs`, `collect_instruction_imports`, `collect_credentials`, `credential_from_file`, `credential_env_vars`, `credential_keychain`, `get_path`, `parse_config_document`, `for_os`), and parser helpers such as `parse_mcp_from_json`, `parse_mcp_from_json_flexible` (both accept JSONC), `parse_mcp_from_opencode_json`, and `parse_mcp_from_toml`. `find_executable` also takes `npm = true` to search the usual global npm/bun/volta/mise/nvm install locations. This list is also not exhaustive — see `node/src/agent_connectors/lua/lib/helpers.lua` for the complete set.
+
+The `chromium` module (`require("praxis.chromium")`) provides Chromium-family browser discovery shared by the agentic-browser connectors: `browser_user_data_dirs(home)` (Chrome, Chromium, Edge, Brave per OS), `profiles(user_data_dir)`, `extension_versions(profile_path, extension_id)` and `profile_config_items(profile, label)`. See `agents/claudechrome.lua` and `agents/comet.lua`.
 
 The `devtools` module (`require("praxis.devtools")`) provides `connect`, `transact`, and `close` for browser-based agents using Chrome DevTools Protocol, plus a `renderer_ops` backend for Electron apps whose renderer DOM isn't reachable from the main-process CDP connection. See [DevTools-Based Agents](#devtools-based-agents-browser-automation) below.
 
@@ -216,15 +262,53 @@ The `devtools` module (`require("praxis.devtools")`) provides `connect`, `transa
 
 ## ACP Sessions (Streaming Agents)
 
-For agents that support the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP), sessions use a long-lived subprocess with JSON-RPC 2.0 over NDJSON stdio. Praxis uses the `agent-client-protocol` crate internally, providing typed `ClientSideConnection` communication with `Client` trait callbacks for real-time streaming updates (text chunks, tool calls, plans, permission requests).
+For agents that support the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP), sessions use a long-lived subprocess with JSON-RPC 2.0 over NDJSON stdio. The node acts as the ACP *client*: it spawns the agent's ACP mode, runs `initialize` → `session/new` → `session/prompt`, streams `session/update` notifications (text chunks, tool calls, tool results) back to the caller in real time, and answers `session/request_permission` (auto-allow in YOLO sessions, forwarded to the user in interactive sessions, rejected otherwise). It uses the `agent-client-protocol` crate internally.
+
+Many coding agents speak ACP natively, so this is usually the least code: Praxis ships a set of ACP harnesses that are nothing more than fingerprint + recon in Lua with sessions delegated to ACP. See [ACP Harnesses](./acp.md) for the list.
+
+### Adding an ACP Harness
+
+1. Find the agent's ACP launch command. The [ACP registry](https://github.com/agentclientprotocol/registry) lists one `agent.json` per agent with the exact command and arguments (`--acp`, `acp`, `--acp=true`, ...). Cross-check it against the vendor's docs.
+2. Copy a small harness such as `agents/qwen.lua` or `agents/copilot.lua` and change the name, `find_executable` config, recon paths and the ACP arguments.
+3. Build the session callbacks with `helpers.acp_session` and pass the same triple to `run_standard_recon` as `session_fns` so semantic recon can interrogate the agent over ACP too:
+
+```lua
+local session_fns = helpers.acp_session({
+  home_dir = ".example",      -- dot-dir used to default the working directory
+  args = { "--acp" },         -- ACP launch arguments from the registry
+  -- env = { EXAMPLE_NO_UPDATE = "1" },  -- optional extra environment
+})
+
+-- in the returned connector table:
+create_session = function(ctx)
+  return session_fns.create(ctx)
+end,
+
+session_transact = function(_ctx, state, prompt)
+  return session_fns.transact(state, prompt)
+end,
+
+session_close = function(_ctx, state)
+  session_fns.close(state)
+end,
+```
+
+4. If the agent talks to a vendor-hosted LLM endpoint, add a section for its `short_name` to `service/src/intercept_targets/default_intercept_targets.toml`.
+5. Add a row to the table in [ACP Harnesses](./acp.md) and to the [connector overview](./overview.md).
+
+Do not add an ACP harness for an agent that already has its own connector, otherwise the same binary is fingerprinted twice.
 
 ### ACP Lua API
+
+`helpers.acp_session` is a thin wrapper over the native API, which can also be used directly:
 
 | Function | Arguments | Returns | Description |
 |----------|-----------|---------|-------------|
 | `praxis.acp_start` | spec table | handle (string) | Spawn an ACP subprocess and perform the initialize handshake |
-| `praxis.acp_create_session` | handle, cwd | session_id (string) | Create an ACP session with a working directory |
+| `praxis.acp_create_session` | handle, cwd | session_id (string) | Create an ACP session with a working directory (`session/new`; ACP requires an absolute path) |
 | `praxis.acp_prompt` | handle, prompt, yolo, interactive | response (string) | Send a prompt and wait for the streamed response. `yolo` auto-approves permission requests; `interactive` forwards them to the user |
+| `praxis.acp_cancel` | handle | — | Send `session/cancel` for the in-flight prompt |
+| `praxis.acp_is_alive` | handle | boolean | Whether the agent subprocess is still running |
 | `praxis.acp_close` | handle | — | Close the ACP session and terminate the subprocess |
 
 The `acp_start` spec table:
@@ -233,45 +317,59 @@ The `acp_start` spec table:
 |-------|------|-------------|
 | `program` | string | Path to the agent executable |
 | `args` | table | Command-line arguments (e.g. `{ "acp" }` or `{ "--acp" }`) |
+| `env` | table | Optional extra environment variables (`{ NAME = "value" }`) |
 | `cwd` | string | Working directory for the subprocess |
 
-### Example
+The session state returned by `create_session` must carry the handle as `acp_handle`: the node uses it to register the streaming update and permission channels before each prompt, and to cancel and close the subprocess.
+
+During `acp_prompt`, streaming updates (text, tool calls, tool results) are automatically forwarded to the client (the praxis TUI) in real time. The function blocks until the turn ends and returns the assembled agent message text.
+
+---
+
+## LLM-Assisted Generation and Repair
+
+Praxis can draft a connector for an agent it does not support yet, and propose a fix for a connector that broke after the agent updated, using the LLM assigned to **Connector Author** in **Settings → LLM** (falling back to the Orchestrator model). Without a configured model the actions fail with an explanatory error. The same workflows are available from the TUI (**Settings → Agents**), the CLI (`connector generate|repair|validate`) and MCP (`connector_generate`, `connector_repair`, `connector_validate`).
+
+**Human in the loop, always.** Generated and repaired scripts are saved as **new, disabled user scripts** — a fresh row every time, so built-ins and existing scripts are never overwritten, and disabled scripts are never sent to nodes. Each one starts with a provenance header (model, timestamp, node, a summary of the inputs, and the dry-run result):
 
 ```lua
-create_session = function(ctx)
-  local acp_handle = praxis.acp_start({
-    program = ctx.process_path,
-    args = { "--acp" },
-    cwd = ctx.working_dir or "",
-  })
-
-  local session_id = praxis.acp_create_session(acp_handle, ctx.working_dir or "")
-
-  return {
-    acp_handle = acp_handle,
-    acp_session_id = session_id,
-    yolo_mode = ctx.yolo_mode == true,
-    interactive = ctx.interactive == true,
-  }
-end,
-
-session_transact = function(_ctx, state, prompt)
-  local response = praxis.acp_prompt(
-    state.acp_handle, prompt,
-    state.yolo_mode or false,
-    state.interactive or false
-  )
-  return { response = response, state = state }
-end,
-
-session_close = function(_ctx, state)
-  if state.acp_handle then
-    praxis.acp_close(state.acp_handle)
-  end
-end,
+-- praxis-provenance: generated by the Praxis connector author; saved disabled for review
+-- praxis-provenance: model: openrouter::anthropic/claude-sonnet-5.5
+-- praxis-provenance: created: 2026-10-19T03:51:46Z
+-- praxis-provenance: node: b3bf7460-…
+-- praxis-provenance: inputs: exe=/home/u/.local/bin/crush os=linux help=3895 version=crush version v0.98.1 acp=false dirs=0 entries=0 configs=0
+-- praxis-provenance: dry run: passed after 1 attempt(s)
 ```
 
-During `acp_prompt`, streaming updates (text, tool calls, tool results) are automatically forwarded to the client (the praxis TUI) in real time. The function blocks until the full response is assembled and returns the final text.
+Review the script (or diff), then enable it yourself. Generated drafts get the name `<short_name>-generated`, repairs `<original>-repaired` (with a numeric suffix if taken).
+
+### Generate
+
+Give a node and the agent's executable name or path. The node gathers bounded inputs (`_praxis/connector_probe`):
+
+- the resolved executable (node `PATH`, then common user bin directories such as `~/.local/bin` and mise shims);
+- its `--help` and `--version` output — only those two flags are ever passed, with a 5-second timeout and 16 KiB of output each;
+- whether the help text advertises an ACP (Agent Client Protocol) mode;
+- a listing of likely config/data directories (`~/.<name>`, `~/.config/<name>`, `~/.local/share/<name>`, `~/.local/state/<name>`, `~/Library/Application Support/<name>`, `%APPDATA%\<name>`, `%LOCALAPPDATA%\<name>`) — names, sizes and types only, depth 3, at most 150 entries per directory and 400 overall;
+- the contents of a few small (≤16 KiB), clearly-config JSON/TOML/YAML files near the top of those directories (named like `config`/`settings`/`mcp` or after the agent, never anything named like auth, tokens, keys, sessions or history), with secret-looking keys and values redacted **on the node** before anything leaves the endpoint. Unparseable JSON/TOML is withheld.
+
+The service prompts the model with those inputs, the Lua sections of this guide, the `praxis.helpers` API (signatures and doc comments), and example connectors — `droid.lua`, plus `gemini.lua` when ACP was detected so the draft uses the `praxis.acp_*` session APIs.
+
+### Validate (dry run)
+
+Every draft is validated on the chosen node before it is saved (`_praxis/connector_dry_run`), in stages: Lua syntax → manifest and required callbacks (`name`, `short_name`, `fingerprint`, `create_session`, `session_transact`, `session_close`; a missing `recon` is a warning) → `fingerprint` (must report `available = true`) → static, non-semantic `recon`. No session is created and the script is not registered. The run is capped at 60 seconds.
+
+Unreviewed scripts — drafts, disabled scripts and raw script text — run in a **sandbox**: `praxis.write_file`, `remove_dir`, process control, `command_run_handle`, the ACP/CDP/UIA APIs and Lua's `io`/`debug`/unsafe `os` functions are unavailable, `praxis.command_run` only accepts `--version`/`--help`-style arguments (10-second cap) and `praxis.sqlite_query` only a single `SELECT`/`WITH`/`PRAGMA`. Enabled scripts already run on nodes, so they are dry-run without the sandbox.
+
+When a draft fails, the errors are fed back to the model for up to **N repair attempts** (default 2, max 5). If it still fails, the last draft is saved disabled anyway with the failure recorded, for you to fix by hand.
+
+### Repair
+
+Repair starts by dry-running the current script on the node. A repair is proposed when the dry run fails (fingerprint/recon errors), or when recon now returns nothing although the stored recon for that agent on that node previously had data — the usual symptom of an agent update moving its files. You can also describe the problem yourself (`--error` / the form's Error field), which forces a repair. Otherwise you are told no failure was detected.
+
+The service then probes the agent again (including the dot-directories the current script references), asks the model for a patched script that keeps the original `short_name`, validates it the same way (a changed `short_name` counts as a failure), and saves it as a new disabled script alongside a unified diff against the original. In the TUI review, `e` enables the repaired copy and disables the original in one step.
+
+The failure check is a single function (`detect_failure` in `service/src/connector_author/`), which is the hook point for event-driven repair suggestions such as an agent-version-change trigger.
 
 ---
 
@@ -306,10 +404,14 @@ The `connect` config table:
 | `process_path` | string | Path to the executable |
 | `debug_port_env_var` | string | Environment variable for the debug port argument |
 | `debug_port_format` | string | Format string, e.g. `"--remote-debugging-port={}"` |
+| `debug_port_cli_arg` | string | Alternative CLI argument format, e.g. `"--remote-debugging-port={}"` for Electron/Chromium or `"--edge-webview-switches=--remote-debugging-port={}"` for M365 Copilot (use instead of the env var pair) |
+| `extra_args` | table | Additional CLI args appended after the debug port arg, e.g. `{ "--user-data-dir=/tmp/profile", "https://example.com/" }` |
 | `base_port` | number | Base port number (random offset added) |
 | `port_range` | number | Range for random port selection (default 778) |
 | `kill_existing` | bool | Kill existing processes first (default true) |
 | `use_hidden_desktop` | bool | Spawn on hidden desktop on Windows (default true). In debug builds, `PRAXIS_NOT_HIDDEN` defaults to `1` (visible); in release builds it defaults to `0` (hidden). |
+
+> **Chromium browsers**: Chrome 136+ ignores `--remote-debugging-port` on the default user-data directory ([Chrome blog](https://developer.chrome.com/blog/remote-debugging-port)). To drive a stock Chrome, pass a separate `--user-data-dir` through `extra_args`. Also set `kill_existing = false` so the user's running browser (same executable name) isn't killed.
 
 ### DOM Operation Backends
 
@@ -446,8 +548,7 @@ local function run_create_session(ctx)
 
   local cdp_handle, desktop_handle = devtools.connect({
     process_path = ctx.process_path,
-    debug_port_env_var = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-    debug_port_format = "--remote-debugging-port={}",
+    debug_port_cli_arg = "--edge-webview-switches=--remote-debugging-port={}",
     base_port = 9222,
     port_range = 778,
   })
