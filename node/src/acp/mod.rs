@@ -67,8 +67,17 @@ pub fn with_client<F, R>(handle: &str, f: F) -> Option<R>
 where
     F: FnOnce(&AcpHandle) -> R,
 {
-    let clients = ACP_CLIENTS.lock_safe();
-    clients.get(handle).map(f)
+    //
+    // Clone the handle and drop the registry lock before running the closure
+    // so long-running calls (such as send_prompt) do not block other ACP
+    // operations or cancellation on this node.
+    //
+
+    let client = {
+        let clients = ACP_CLIENTS.lock_safe();
+        clients.get(handle).cloned()
+    };
+    client.as_ref().map(f)
 }
 
 //

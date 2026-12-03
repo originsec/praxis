@@ -257,11 +257,21 @@ async fn handle_write_file(req: ExtRequest) -> Result<ExtResponse, acp::Error> {
     }
 
     let target_path = Path::new(&params.path);
-    let canonical_path = match target_path.canonicalize() {
-        Ok(p) => p,
-        Err(_) => match target_path.parent().and_then(|p| p.canonicalize().ok()) {
-            Some(parent) if file_ops::is_path_in_valid_home(&parent) => target_path.to_path_buf(),
-            _ => {
+    let canonical_path = match std::fs::symlink_metadata(target_path) {
+        Ok(meta) if meta.file_type().is_symlink() => match target_path.canonicalize() {
+            Ok(p) => p,
+            Err(_) => {
+                return Ok(ext_ok(&WriteFileResult {
+                    file_type: params.file_type,
+                    path: params.path,
+                    success: false,
+                    error: Some("Dangling symlink is not allowed".to_string()),
+                }));
+            }
+        },
+        Ok(_) => match target_path.canonicalize() {
+            Ok(p) => p,
+            Err(_) => {
                 return Ok(ext_ok(&WriteFileResult {
                     file_type: params.file_type,
                     path: params.path,
@@ -270,6 +280,23 @@ async fn handle_write_file(req: ExtRequest) -> Result<ExtResponse, acp::Error> {
                 }));
             }
         },
+        Err(_) => {
+            let parent = target_path.parent().and_then(|p| p.canonicalize().ok());
+            let file_name = target_path.file_name();
+            match (parent, file_name) {
+                (Some(parent), Some(name)) if file_ops::is_path_in_valid_home(&parent) => {
+                    parent.join(name)
+                }
+                _ => {
+                    return Ok(ext_ok(&WriteFileResult {
+                        file_type: params.file_type,
+                        path: params.path,
+                        success: false,
+                        error: Some("Invalid path or path outside home directory".to_string()),
+                    }));
+                }
+            }
+        }
     };
 
     if !file_ops::is_path_in_valid_home(&canonical_path) {
@@ -281,7 +308,7 @@ async fn handle_write_file(req: ExtRequest) -> Result<ExtResponse, acp::Error> {
         }));
     }
 
-    let result = match std::fs::write(&params.path, &params.contents) {
+    let result = match std::fs::write(&canonical_path, &params.contents) {
         Ok(_) => WriteFileResult {
             file_type: params.file_type,
             path: params.path,

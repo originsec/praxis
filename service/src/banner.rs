@@ -44,8 +44,9 @@ pub fn print_banner(rabbitmq_url: &str) {
     //
     let max_len = right_col_width - 2;
     let truncate = |s: String| -> String {
-        if s.len() > max_len {
-            format!("{}...", &s[..max_len - 3])
+        if s.chars().count() > max_len {
+            let prefix: String = s.chars().take(max_len.saturating_sub(3)).collect();
+            format!("{}...", prefix)
         } else {
             s
         }

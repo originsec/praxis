@@ -21,15 +21,14 @@ pub fn truncate_content(content: String) -> (String, bool) {
         return (content, false);
     }
 
-    let end = match content[..MAX_CONTENT_SIZE].rfind('\n') {
+    let mut limit = MAX_CONTENT_SIZE;
+    while !content.is_char_boundary(limit) {
+        limit -= 1;
+    }
+
+    let end = match content[..limit].rfind('\n') {
         Some(pos) => pos + 1,
-        None => {
-            let mut end = MAX_CONTENT_SIZE;
-            while !content.is_char_boundary(end) {
-                end -= 1;
-            }
-            end
-        }
+        None => limit,
     };
 
     let mut truncated = content;

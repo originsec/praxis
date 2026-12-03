@@ -66,7 +66,7 @@ impl Database {
                 record.end_time.map(|dt| dt.to_rfc3339()),
                 record.summary.clone(),
                 record.result.clone(),
-                record.queue_position.map(|p| p as i64),
+                record.queue_position.map(|p| p as i32),
                 record.created_at,
                 record.output.clone(),
                 record.chain_execution_id.clone(),
@@ -116,7 +116,7 @@ impl Database {
     ) -> Result<()> {
         let sql = "UPDATE operations SET queue_position = $1 WHERE operation_id = $2";
 
-        self.db_execute(sql, db_args![position.map(|p| p as i64), operation_id])
+        self.db_execute(sql, db_args![position.map(|p| p as i32), operation_id])
             .await?;
 
         Ok(())
@@ -277,7 +277,7 @@ fn parse_operation_row(row: &DbRow) -> Result<OperationRecord> {
     let end_time_str: Option<String> = row.get(6);
     let summary: Option<String> = row.get(7);
     let result: Option<String> = row.get(8);
-    let queue_position: Option<i64> = row.get(9);
+    let queue_position: Option<i32> = row.get(9);
     let output: Option<String> = row.get(11);
     let chain_execution_id: Option<String> = row.get(12);
 

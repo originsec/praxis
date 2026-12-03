@@ -253,7 +253,7 @@ fn select_session_interactive() -> Result<Option<session_store::StoredSession>> 
             .map(|t| {
                 let t = t.replace('\n', " ");
                 if t.len() > 60 {
-                    format!("{}…", &t[..60])
+                    format!("{}…", common::truncate_str(&t, 60))
                 } else {
                     t
                 }
