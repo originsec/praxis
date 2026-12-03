@@ -169,9 +169,9 @@ impl ChainExecutor {
 
         common::log_info!(
             "Starting chain execution {} for chain {} on node {}",
-            &execution_id[..8],
+            common::short_id(&execution_id),
             chain.name,
-            &node_id[..8]
+            common::short_id(&node_id)
         );
 
         let exec_id = execution_id.clone();
@@ -955,10 +955,10 @@ impl ChainExecutor {
                     let error_msg = e.to_string();
                     common::log_debug!(
                         "[chain {}] END   {} ({}) | FAILED | {}",
-                        &execution_id[..8],
+                        common::short_id(&execution_id),
                         element_type_name,
                         eid_short,
-                        &error_msg[..200.min(error_msg.len())]
+                        common::truncate_str(&error_msg, 200)
                     );
                     let output = error_msg.clone();
                     let success = Some(false);

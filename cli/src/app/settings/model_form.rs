@@ -247,13 +247,12 @@ impl App {
                                 return;
                             }
                         };
-                        let byte_pos = field
-                            .char_indices()
-                            .nth(pos)
-                            .map(|(i, _)| i)
-                            .unwrap_or(field.len());
-                        field.remove(byte_pos);
-                        form.cursor_pos -= 1;
+                        if let Some((byte_pos, _)) = field.char_indices().nth(pos) {
+                            field.remove(byte_pos);
+                            form.cursor_pos -= 1;
+                        } else {
+                            form.cursor_pos = field.chars().count();
+                        }
                     }
                 }
                 KeyCode::Delete => {

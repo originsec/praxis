@@ -209,13 +209,21 @@ async fn listen_to_queues(
     semantic_parser::init_global_client(semantic_parser_client);
 
     //
+    // Dedicated lifecycle token: child of shutdown_token so either shutdown or
+    // reset stops all background consumers owned by this runtime instance.
+    //
+
+    let reset_token = shutdown_token.child_token();
+
+    //
     // Spawn a dedicated consumer for semantic parser responses on the separate
     // queue.
     //
     let semantic_channel = channel.clone();
     let semantic_tracker = semantic_parser_tracker.clone();
     let semantic_queue_for_consumer = semantic_queue_name.clone();
-    tokio::spawn(async move {
+    let semantic_cancel = reset_token.clone();
+    let semantic_consumer_handle = tokio::spawn(async move {
         let mut consumer = match semantic_channel
             .basic_consume(
                 semantic_queue_for_consumer.as_str().into(),
@@ -239,23 +247,31 @@ async fn listen_to_queues(
             semantic_queue_for_consumer
         );
 
-        while let Some(delivery_result) = consumer.next().await {
-            match delivery_result {
-                Ok(delivery) => {
-                    if let Ok(response) =
-                        serde_json::from_slice::<common::SemanticParserResponse>(&delivery.data)
-                    {
-                        common::log_info!(
-                            "Received semantic parser response {} success={}",
-                            common::short_id(&response.request_id),
-                            response.success
-                        );
-                        semantic_tracker.complete(response);
+        loop {
+            tokio::select! {
+                _ = semantic_cancel.cancelled() => break,
+                delivery_opt = consumer.next() => {
+                    let Some(delivery_result) = delivery_opt else {
+                        break;
+                    };
+                    match delivery_result {
+                        Ok(delivery) => {
+                            if let Ok(response) =
+                                serde_json::from_slice::<common::SemanticParserResponse>(&delivery.data)
+                            {
+                                common::log_info!(
+                                    "Received semantic parser response {} success={}",
+                                    common::short_id(&response.request_id),
+                                    response.success
+                                );
+                                semantic_tracker.complete(response);
+                            }
+                            delivery.ack(BasicAckOptions::default()).await.ok();
+                        }
+                        Err(e) => {
+                            common::log_error!("Semantic parser consumer error: {}", e);
+                        }
                     }
-                    delivery.ack(BasicAckOptions::default()).await.ok();
-                }
-                Err(e) => {
-                    common::log_error!("Semantic parser consumer error: {}", e);
                 }
             }
         }
@@ -267,8 +283,6 @@ async fn listen_to_queues(
     // are never blocked by in-flight command handlers.
     //
 
-    let reset_token = shutdown_token.child_token();
-
     let reset_queue_name = common::node_reset_queue_name(&node_id);
     channel
         .queue_declare(
@@ -279,7 +293,7 @@ async fn listen_to_queues(
         .await?;
     common::log_info!("Declared reset queue: {}", reset_queue_name);
 
-    {
+    let reset_consumer_handle = {
         let reset_channel = channel.clone();
         let reset_token_signal = reset_token.clone();
         let shutdown_token_signal = shutdown_token.clone();
@@ -310,7 +324,11 @@ async fn listen_to_queues(
 
             // Only the first lifecycle request matters. Either signal ends
             // this consumer; the main loop performs the actual cleanup.
-            if let Some(delivery_result) = consumer.next().await {
+            let delivery_opt = tokio::select! {
+                _ = reset_token_signal.cancelled() => None,
+                delivery = consumer.next() => delivery,
+            };
+            if let Some(delivery_result) = delivery_opt {
                 match delivery_result {
                     Ok(delivery) => {
                         let message = serde_json::from_slice::<NodeDirectMessage>(&delivery.data);
@@ -342,8 +360,8 @@ async fn listen_to_queues(
                     }
                 }
             }
-        });
-    }
+        })
+    };
 
     let mut forwarders = Some(forwarders::RuntimeForwarders::spawn(
         channel.clone(),
@@ -526,13 +544,16 @@ async fn listen_to_queues(
                 if let Some(forwarders) = forwarders.take() {
                     forwarders.shutdown().await;
                 }
+                let _ = semantic_consumer_handle.await;
+                let _ = reset_consumer_handle.await;
+                let _ = channel.close(200, "reset".into()).await;
                 return Ok(RuntimeExit::Reset);
             }
             _ = update_interval.tick() => {
                 //
                 // Check if interval has changed.
                 //
-                let current_interval = interval_arc.load(std::sync::atomic::Ordering::Relaxed);
+                let current_interval = interval_arc.load(std::sync::atomic::Ordering::Relaxed).max(1);
                 if current_interval != last_interval_secs {
                     common::log_info!(
                         "Report interval changed from {} to {} seconds",

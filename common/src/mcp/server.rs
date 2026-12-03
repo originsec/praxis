@@ -64,13 +64,16 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
         }
     }
 
-    async fn get_client(&self) -> Result<(), String> {
+    async fn get_client(&self) -> Result<C, String> {
         let mut guard = self.client.lock().await;
         if guard.is_none() {
             let client = (self.client_factory)().await.map_err(|e| e.to_string())?;
             *guard = Some(client);
         }
-        Ok(())
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "No client".to_string())
     }
 }
 
@@ -80,12 +83,11 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
 
 macro_rules! acquire_client {
     ($self:expr) => {{
-        $self
+        let client = $self
             .get_client()
             .await
             .map_err(|e| rmcp::ErrorData::internal_error(e, None))?;
-        let guard = $self.client.lock().await;
-        guard
+        Some(client)
     }};
 }
 

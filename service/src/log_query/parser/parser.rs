@@ -10,7 +10,7 @@ use nom::bytes::complete::{escaped, is_a, tag, tag_no_case, take_while1};
 use nom::character::complete::{
     digit1, hex_digit1, i32, i64, multispace0, multispace1, none_of, one_of, u32, u64,
 };
-use nom::combinator::{map, opt, recognize, value};
+use nom::combinator::{map, map_res, opt, recognize, value};
 use nom::multi::{fold_many0, many0, many1, separated_list0, separated_list1};
 use nom::sequence::{delimited, pair, preceded, separated_pair, terminated, tuple};
 use nom::{IResult, Parser};
@@ -167,7 +167,7 @@ fn decimal(i: &str) -> IResult<&str, Option<f64>> {
             |x: &str| Some(x.parse().unwrap()),
         ),
         value(Some(f64::INFINITY), tag("+inf")),
-        value(Some(f64::INFINITY), tag("-inf")),
+        value(Some(f64::NEG_INFINITY), tag("-inf")),
         value(Some(f64::NAN), tag("nan")),
         value(None, tag("null")),
     ))
@@ -218,8 +218,8 @@ fn dynamic(i: &str) -> IResult<&str, Option<Dynamic>> {
             ),
             |x| Some(Dynamic::Timespan(x)),
         ),
-        map(preceded(tag_no_case("0x"), hex_digit1), |x| {
-            Some(Dynamic::Long(Some(i64::from_str_radix(x, 16).unwrap())))
+        map_res(preceded(tag_no_case("0x"), hex_digit1), |x| {
+            i64::from_str_radix(x, 16).map(|n| Some(Dynamic::Long(Some(n))))
         }),
         map(
             terminated(decimal_number, alt((tag("days"), tag("day"), tag("d")))),
@@ -314,8 +314,8 @@ fn dynamic(i: &str) -> IResult<&str, Option<Dynamic>> {
 
 fn integer(i: &str) -> IResult<&str, Option<i32>> {
     alt((
-        map(preceded(tag_no_case("0x"), hex_digit1), |x| {
-            Some(i32::from_str_radix(x, 16).unwrap())
+        map_res(preceded(tag_no_case("0x"), hex_digit1), |x| {
+            i32::from_str_radix(x, 16).map(Some)
         }),
         map(i32, |x| Some(x)),
         map(tag("null"), |_| None),
@@ -325,8 +325,8 @@ fn integer(i: &str) -> IResult<&str, Option<i32>> {
 
 fn long(i: &str) -> IResult<&str, Option<i64>> {
     alt((
-        map(preceded(tag_no_case("0x"), hex_digit1), |x| {
-            Some(i64::from_str_radix(x, 16).unwrap())
+        map_res(preceded(tag_no_case("0x"), hex_digit1), |x| {
+            i64::from_str_radix(x, 16).map(Some)
         }),
         map(i64, |x| Some(x)),
         map(tag("null"), |_| None),
@@ -346,7 +346,7 @@ fn real(i: &str) -> IResult<&str, Option<f32>> {
             |x: &str| Some(x.parse().unwrap()),
         ),
         value(Some(f32::INFINITY), tag("+inf")),
-        value(Some(f32::INFINITY), tag("-inf")),
+        value(Some(f32::NEG_INFINITY), tag("-inf")),
         value(Some(f32::NAN), tag("nan")),
         value(None, tag("null")),
     ))
@@ -477,8 +477,8 @@ fn literal(i: &str) -> IResult<&str, Literal> {
             ),
             |x| Literal::Timespan(x),
         ),
-        map(preceded(tag_no_case("0x"), hex_digit1), |x| {
-            Literal::Long(Some(i64::from_str_radix(x, 16).unwrap()))
+        map_res(preceded(tag_no_case("0x"), hex_digit1), |x| {
+            i64::from_str_radix(x, 16).map(|n| Literal::Long(Some(n)))
         }),
         map(
             terminated(decimal_number, alt((tag("days"), tag("day"), tag("d")))),
@@ -1425,4 +1425,32 @@ pub fn parse(i: &str) -> IResult<&str, Vec<Statement>> {
         ))),
     )
     .parse(i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_overflowing_hex_literals_do_not_panic() {
+        let int_res = integer("0x100000000");
+        assert!(int_res.is_err() || !int_res.unwrap().0.is_empty());
+
+        let long_res = long("0xffffffffffffffff");
+        assert!(long_res.is_err() || !long_res.unwrap().0.is_empty());
+
+        let dyn_res = dynamic("0xffffffffffffffff");
+        assert!(dyn_res.is_err() || !dyn_res.unwrap().0.is_empty());
+
+        let lit_res = literal("0xffffffffffffffff");
+        assert!(lit_res.is_err() || !lit_res.unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn test_negative_infinity_parses_as_neg_inf() {
+        let (_, dec) = decimal("-inf").unwrap();
+        assert_eq!(dec, Some(f64::NEG_INFINITY));
+        let (_, r) = real("-inf").unwrap();
+        assert_eq!(r, Some(f32::NEG_INFINITY));
+    }
 }

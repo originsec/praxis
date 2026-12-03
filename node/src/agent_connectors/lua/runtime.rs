@@ -654,7 +654,7 @@ fn install_shared_api(lua: &Lua) -> Result<()> {
                         use std::io::BufRead;
                         std::io::BufReader::new(file)
                             .lines()
-                            .filter_map(|l| l.ok())
+                            .map_while(Result::ok)
                             .filter(|l| !l.trim().is_empty())
                             .count()
                     }
@@ -951,7 +951,7 @@ fn install_shared_api(lua: &Lua) -> Result<()> {
             "hex_decode",
             lua.create_function(|_, hex_str: String| {
                 let hex_str = hex_str.trim();
-                if hex_str.len() % 2 != 0 {
+                if !hex_str.is_ascii() || hex_str.len() % 2 != 0 {
                     return Ok(None);
                 }
                 let bytes: Result<Vec<u8>, _> = (0..hex_str.len())

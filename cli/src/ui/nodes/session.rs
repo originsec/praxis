@@ -161,7 +161,7 @@ pub(super) fn render_session_chat(f: &mut Frame, area: Rect, session: &crate::ap
                 Span::styled(" wants to run", Style::default().fg(MUTED)),
             ]));
             let truncated = if perm.tool_input.len() > 120 {
-                format!("{}…", &perm.tool_input[..117])
+                format!("{}…", common::truncate_str(&perm.tool_input, 117))
             } else {
                 perm.tool_input.clone()
             };
@@ -293,13 +293,10 @@ pub(super) fn render_session_chat(f: &mut Frame, area: Rect, session: &crate::ap
         let text = &session.input;
         let mut lines: Vec<Line> = Vec::new();
         let mut byte_cursor = 0usize;
-        let total_lines = text.split('\n').count();
-
         for (idx, line_str) in text.split('\n').enumerate() {
             let line_start = byte_cursor;
             let line_end = line_start + line_str.len();
-            let cursor_on_this = pos >= line_start
-                && (pos < line_end || (pos == line_end && idx + 1 == total_lines));
+            let cursor_on_this = pos >= line_start && pos <= line_end;
 
             let lead = if idx == 0 {
                 prompt.clone()
@@ -377,7 +374,7 @@ fn build_tool_lines(tc: &ToolCallEntry) -> Vec<Line<'static>> {
 
     if !tc.input.is_empty() && tc.input != "{}" {
         let display_input = if tc.input.len() > 200 {
-            format!("{}\u{2026}", &tc.input[..197])
+            format!("{}\u{2026}", common::truncate_str(&tc.input, 197))
         } else {
             tc.input.clone()
         };
@@ -397,7 +394,7 @@ fn build_tool_lines(tc: &ToolCallEntry) -> Vec<Line<'static>> {
             let text_color = if tc.is_error { STATUS_FAIL } else { MUTED };
             let prefix0 = if tc.is_error { "err " } else { "out " };
             let truncated = if output.len() > 600 {
-                format!("{}\u{2026}", &output[..597])
+                format!("{}\u{2026}", common::truncate_str(output, 597))
             } else {
                 output.clone()
             };

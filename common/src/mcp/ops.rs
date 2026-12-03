@@ -490,6 +490,10 @@ pub async fn get_info(client: &(impl McpClient + Sync), short_id: &str) -> Resul
 //
 
 pub async fn cancel(client: &(impl McpClient + Sync), short_id: &str) -> Result<OpCancelResult> {
+    client.request_semantic_op_list().await?;
+    client.request_chain_execution_list().await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
     let ops = client.get_operations().await;
     if let Some(op) = ops.iter().find(|op| op.operation_id.starts_with(short_id)) {
         client.cancel_semantic_op(op.operation_id.clone()).await?;
