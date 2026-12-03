@@ -19,13 +19,17 @@ A connector handles four main capabilities:
 | Connector | Agent | Platform | Session Mode | Type |
 |-----------|-------|----------|--------------|------|
 | [`agy`](./agy.md) | Antigravity CLI | macOS, Linux, Windows | CLI | Lua |
+| [`atlas`](./atlas.md) | ChatGPT Atlas (discontinued) — *experimental* | macOS | Recon-only | Lua |
 | [`auggie`](./acp.md#augment-auggie-cli-auggie) | Augment Auggie CLI | Linux, macOS, Windows | ACP | Lua (ACP harness) |
 | [`claude-bridge`](./claude-bridge.md) | Claude Code (inbound) | Any | CCRv1 (WS) / CCRv2 (HTTP+SSE) | Native |
 | [`claudecode`](./claude-code.md) | Claude Code CLI | Linux, Windows | CLI | Lua |
-| [`claudedesktop`](./claude-desktop.md) | Claude Desktop | Windows only | DevTools (Electron) | Lua |
+| [`claudechrome`](./claude-for-chrome.md) | Claude for Chrome (extension) | Linux, macOS, Windows | Recon-only | Lua |
+| [`claudedesktop`](./claude-desktop.md) | Claude Desktop, incl. Cowork recon — macOS *experimental* | Windows; macOS (recon-only) | DevTools (Electron) | Lua |
 | [`cline`](./acp.md#cline-cli-cline) | Cline CLI | Linux, macOS, Windows | ACP | Lua (ACP harness) |
 | [`codebuddy`](./acp.md#codebuddy-code-codebuddy) | Tencent CodeBuddy Code | Linux, macOS, Windows | ACP | Lua (ACP harness) |
 | [`codex`](./codex.md) | Codex CLI (OpenAI) | Linux, Windows | CLI | Lua |
+| [`codexdesktop`](./codex-desktop.md) | Codex desktop app (ChatGPT app) — *experimental* | macOS, Windows | Recon-only | Lua |
+| [`comet`](./comet.md) | Perplexity Comet — *experimental* | macOS, Windows | DevTools (Chromium) | Lua |
 | [`copilot`](./acp.md#github-copilot-cli-copilot) | GitHub Copilot CLI | Linux, macOS, Windows | ACP | Lua (ACP harness) |
 | [`cursor`](./cursor.md) | Cursor Agent CLI | Linux only | ACP | Lua |
 | [`devin`](./acp.md#devin-cli-devin) | Devin CLI | Linux, macOS, Windows | ACP | Lua (ACP harness) |
@@ -38,6 +42,7 @@ A connector handles four main capabilities:
 | [`kimi`](./acp.md#kimi-code-cli-kimi) | Kimi Code CLI | Linux, macOS, Windows | ACP | Lua (ACP harness) |
 | [`kiro`](./acp.md#kiro-cli-kiro) | Kiro CLI | Linux, macOS, Windows | ACP | Lua (ACP harness) |
 | [`m365copilot`](./m365-copilot.md) | Microsoft 365 Copilot | Windows only | DevTools | Lua |
+| [`openclaw`](./openclaw.md) | OpenClaw | Linux, macOS, Windows | CLI | Lua |
 | [`opencode`](./acp.md#opencode-opencode) | OpenCode | Linux, macOS, Windows | ACP | Lua (ACP harness) |
 | [`pi`](./pi.md) | Pi Coding Agent (`@mariozechner/pi-coding-agent`) | Linux, Windows | CLI | Lua |
 | [`praxis`](./praxis.md) | Native LLM agent (provider-agnostic) | Any | ACP (native streaming) | Native |
@@ -48,6 +53,8 @@ A connector handles four main capabilities:
 The ACP harnesses are small connectors for agents that speak the Agent Client Protocol natively; see [ACP Harnesses](./acp.md) for how they work and what each one discovers.
 
 Want to add support for another agent? Contributions welcome! See [Adding New Connectors](./adding-new.md).
+
+Connectors marked *experimental* were built from vendor docs and source code without a test machine for that platform. Their paths and selectors are unverified and may need fixes against real installs.
 
 **Note**: Agent implementations change over time. Connectors may break when agents update and will require maintenance to work with the latest versions.
 
@@ -142,7 +149,7 @@ When a node starts, it runs fingerprinting for all registered connectors. Any ag
 
 All registered connectors are re-fingerprinted together on each cycle (roughly every 30 seconds), so both newly-installed and newly-removed agents are picked up on the next pass.
 
-Most connectors (Claude Code, Claude Desktop, Codex, Cursor, Gemini, M365 Copilot, Pi and the [ACP harnesses](./acp.md)) are Lua-based and loaded from embedded scripts or the service database. Agents that speak the Agent Client Protocol (the ACP harnesses, Cursor and Gemini) use the `praxis.acp_*` native API through `helpers.acp_session`. GUI-based agents like Claude Desktop (Electron) and M365 Copilot (WebView) use the `praxis.cdp_*` native API and `praxis.devtools` Lua library for Chrome DevTools Protocol interaction. The Praxis Agent and the Claude Bridge are native (Rust) connectors — the Praxis Agent is gated by service config (it appears only when enabled and a model definition is selected), and Claude Bridge is always present.
+Most connectors (Claude Code, Claude Desktop, Codex, Cursor, Gemini, M365 Copilot, OpenClaw, Pi, the agentic-browser connectors, and the [ACP harnesses](./acp.md)) are Lua-based and loaded from embedded scripts or the service database. Agents that speak the Agent Client Protocol (the ACP harnesses, Cursor and Gemini) use the `praxis.acp_*` native API through `helpers.acp_session`. GUI-based agents like Claude Desktop (Electron), M365 Copilot (WebView) and Comet (Chromium) use the `praxis.cdp_*` native API and `praxis.devtools` Lua library for Chrome DevTools Protocol interaction. The browser connectors share profile and extension discovery through the `praxis.chromium` Lua library. The Praxis Agent and the Claude Bridge are native (Rust) connectors — the Praxis Agent is gated by service config (it appears only when enabled and a model definition is selected), and Claude Bridge is always present.
 
 ## Development Builds
 

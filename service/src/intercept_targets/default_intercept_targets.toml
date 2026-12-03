@@ -24,6 +24,13 @@ url_pattern = "messages"
 [cline]
 domains = ["api.cline.bot"]
 
+[codex]
+domains = ["api.openai.com", "auth.openai.com", "chatgpt.com"]
+
+[comet]
+domains = ["www.perplexity.ai", "perplexity.ai"]
+url_pattern = "rest/sse/perplexity_ask"
+
 [copilot]
 domains = [
     "api.githubcopilot.com",
@@ -69,6 +76,10 @@ domains = [
 [m365copilot]
 domains = ["substrate.office.com"]
 url_pattern = "m365Copilot/Chathub"
+
+[openclaw]
+domains = ["api.openai.com", "chatgpt.com"]
+url_pattern = "responses|chat/completions"
 
 [qwen]
 domains = ["chat.qwen.ai", "dashscope.aliyuncs.com", "maas.aliyuncs.com"]

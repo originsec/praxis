@@ -84,7 +84,6 @@ impl Database {
         let now_str = Utc::now().to_rfc3339();
         let config_json = serde_json::to_string(&trigger.trigger_config)?;
         let spec_json = serde_json::to_string(&trigger.target_spec)?;
-        let enabled_int: i32 = if trigger.enabled { 1 } else { 0 };
         let next_fire_str = trigger.next_fire_at.map(|t| t.to_rfc3339());
 
         let sql = "UPDATE chain_triggers SET trigger_config = $1, target_spec = $2, enabled = $3, next_fire_at = $4, updated_at = $5 WHERE id = $6";
@@ -94,7 +93,7 @@ impl Database {
             db_args![
                 &config_json,
                 &spec_json,
-                enabled_int,
+                trigger.enabled,
                 next_fire_str,
                 &now_str,
                 trigger_id,
@@ -168,19 +167,19 @@ impl Database {
         let now_str = now.to_rfc3339();
 
         let trigger = self.get_chain_trigger(trigger_id).await?;
-        let (next_fire_str, enabled_int) = if disable {
-            (None, 0i32)
+        let (next_fire_str, enabled) = if disable {
+            (None, false)
         } else if let Some(t) = trigger {
             let next = compute_next_fire_at(&t.trigger_config, Some(&now));
-            (next.map(|t| t.to_rfc3339()), 1i32)
+            (next.map(|t| t.to_rfc3339()), true)
         } else {
-            (None, 1i32)
+            (None, true)
         };
 
         let sql = "UPDATE chain_triggers SET last_fired_at = $1, next_fire_at = $2, enabled = $3, updated_at = $4 WHERE id = $5";
         self.db_execute(
             sql,
-            db_args![&now_str, next_fire_str, enabled_int, &now_str, trigger_id],
+            db_args![&now_str, next_fire_str, enabled, &now_str, trigger_id],
         )
         .await?;
         Ok(())

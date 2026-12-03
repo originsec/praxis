@@ -9,6 +9,11 @@ pub async fn handle_config_command(
 ) -> NodeCommandResult {
     match cmd {
         common::ConfigCommand::SetReportInterval { interval_secs } => {
+            if interval_secs == 0 {
+                return NodeCommandResult::Error {
+                    message: "Report interval must be at least 1 second".to_string(),
+                };
+            }
             let state = node_state.read().await;
             state
                 .report_interval_secs

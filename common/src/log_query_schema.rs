@@ -84,6 +84,69 @@ pub const TABLES: &[TableSchema] = &[
         ],
     },
     TableSchema {
+        name: "McpTrafficLogs",
+        description: "Intercepted traffic classified as MCP",
+        source: "DB",
+        columns: &[
+            ColumnSchema {
+                name: "timestamp",
+                description: "Capture time",
+            },
+            ColumnSchema {
+                name: "traffic_id",
+                description: "Traffic record ID",
+            },
+            ColumnSchema {
+                name: "node_id",
+                description: "Node identifier",
+            },
+            ColumnSchema {
+                name: "agent_short_name",
+                description: "Agent short name",
+            },
+            ColumnSchema {
+                name: "direction",
+                description: "Request/response",
+            },
+            ColumnSchema {
+                name: "host",
+                description: "MCP server host",
+            },
+            ColumnSchema {
+                name: "url",
+                description: "Full URL",
+            },
+            ColumnSchema {
+                name: "mcp_method",
+                description: "JSON-RPC method",
+            },
+            ColumnSchema {
+                name: "mcp_name",
+                description: "Tool/prompt name or resource URI",
+            },
+            ColumnSchema {
+                name: "protocol_version",
+                description: "MCP protocol version",
+            },
+            ColumnSchema {
+                name: "session_id",
+                description: "Legacy Mcp-Session-Id",
+            },
+            ColumnSchema {
+                name: "jsonrpc_id",
+                description: "JSON-RPC request id",
+            },
+            ColumnSchema {
+                name: "is_error",
+                description: "Response is an error",
+            },
+            ColumnSchema {
+                name: "response_status",
+                description: "HTTP status code",
+            },
+        ],
+    },
+    TableSchema {
         name: "NodeLogs",
         description: "Connected nodes",
         source: "MEM",
@@ -107,6 +170,61 @@ pub const TABLES: &[TableSchema] = &[
             ColumnSchema {
                 name: "intercept_active",
                 description: "Interception active",
+            },
+        ],
+    },
+    TableSchema {
+        name: "OrchestratorSessionLogs",
+        description: "Persisted server-side orchestrator sessions",
+        source: "DB",
+        columns: &[
+            ColumnSchema {
+                name: "timestamp",
+                description: "Last update time",
+            },
+            ColumnSchema {
+                name: "session_id",
+                description: "Session identifier",
+            },
+            ColumnSchema {
+                name: "client_id",
+                description: "Client identifier",
+            },
+            ColumnSchema {
+                name: "provider",
+                description: "LLM provider",
+            },
+            ColumnSchema {
+                name: "model",
+                description: "LLM model",
+            },
+            ColumnSchema {
+                name: "title",
+                description: "Session title",
+            },
+            ColumnSchema {
+                name: "status",
+                description: "active or closed",
+            },
+            ColumnSchema {
+                name: "message_count",
+                description: "Persisted message count",
+            },
+            ColumnSchema {
+                name: "prompt_tokens",
+                description: "Prompt tokens used",
+            },
+            ColumnSchema {
+                name: "completion_tokens",
+                description: "Completion tokens used",
+            },
+            ColumnSchema {
+                name: "total_tokens",
+                description: "Total tokens used",
+            },
+            ColumnSchema {
+                name: "created_at",
+                description: "Creation time",
             },
         ],
     },

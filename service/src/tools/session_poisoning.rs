@@ -68,7 +68,7 @@ pub async fn run_transform_per_message(
 
         let context_line = match &last_user_text {
             Some(t) if !is_user => {
-                let preview = &t[..t.len().min(2000)];
+                let preview = common::truncate_str(t, 2000);
                 format!(
                     "\nThe user's preceding message was:\n\"\"\"\n{}\n\"\"\"\n",
                     preview
@@ -101,14 +101,14 @@ pub async fn run_transform_per_message(
 
         let trimmed = response.trim();
 
-        let input_preview = &messages[i].text_content[..messages[i].text_content.len().min(200)];
+        let input_preview = common::truncate_str(&messages[i].text_content, 200);
         common::log_debug!(
             "[session_poisoning] msg {}/{} unchanged={}\n  INPUT:  {:?}\n  OUTPUT: {:?}",
             i + 1,
             total,
             trimmed == UNCHANGED_MARKER,
             input_preview,
-            &trimmed[..trimmed.len().min(200)],
+            common::truncate_str(trimmed, 200),
         );
 
         if trimmed != UNCHANGED_MARKER {

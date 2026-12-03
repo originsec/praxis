@@ -427,10 +427,10 @@ async fn run_acp_driver(
                                     };
                                     let deadline = std::time::Instant::now()
                                         + std::time::Duration::from_secs(60);
-                                    loop {
+                                    let decision = loop {
                                         match rx.recv_timeout(std::time::Duration::from_millis(250))
                                         {
-                                            Ok((_id, d)) => return d,
+                                            Ok((_id, d)) => break d,
                                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                                                 let cancelled = cancel_for_wait
                                                     .as_ref()
@@ -439,14 +439,20 @@ async fn run_acp_driver(
                                                 if cancelled
                                                     || std::time::Instant::now() >= deadline
                                                 {
-                                                    return PermissionDecision::Deny;
+                                                    break PermissionDecision::Deny;
                                                 }
                                             }
                                             Err(
                                                 std::sync::mpsc::RecvTimeoutError::Disconnected,
-                                            ) => return PermissionDecision::Deny,
+                                            ) => break PermissionDecision::Deny,
                                         }
-                                    }
+                                    };
+                                    //
+                                    // Restore the receiver so subsequent permission requests in
+                                    // the same prompt can still receive interactive decisions.
+                                    //
+                                    *perm_slot.lock_safe() = Some(rx);
+                                    decision
                                 })
                                 .await
                                 .unwrap_or(PermissionDecision::Deny)
@@ -657,6 +663,7 @@ fn spawn_child(
     u32,
 )> {
     let mut cmd = tokio::process::Command::new(program);
+    crate::intercept::env_vars::apply_to_command(cmd.as_std_mut());
     cmd.args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::piped())

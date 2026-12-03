@@ -287,11 +287,8 @@ impl Database {
     pub(crate) async fn db_insert_returning_id(&self, sql: &str, args: Vec<Arg>) -> Result<i64> {
         match &self.pool {
             DatabasePool::Sqlite(pool) => {
-                bind_sqlite(sqlx::query(sql), &args).execute(pool).await?;
-                let row = sqlx::query("SELECT last_insert_rowid()")
-                    .fetch_one(pool)
-                    .await?;
-                Ok(row.get::<i64, _>(0))
+                let res = bind_sqlite(sqlx::query(sql), &args).execute(pool).await?;
+                Ok(res.last_insert_rowid())
             }
             DatabasePool::Postgres(pool) => {
                 let sql_returning = format!("{} RETURNING id", sql);

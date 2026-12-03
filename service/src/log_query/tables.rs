@@ -6,50 +6,56 @@ use crate::state::NodeRegistry;
 
 #[derive(Debug, Clone, Copy)]
 pub enum VirtualTable {
+    AgentLogs,
+    EventLogs,
+    McpTrafficLogs,
+    NodeLogs,
+    OrchestratorSessionLogs,
+    ReconLogs,
+    ReconSessionLogs,
+    ReconToolLogs,
+    SemanticOperationChainLogs,
+    SemanticOperationLogs,
+    ToolkitActionsLog,
     TrafficLogs,
     TrafficMatchLogs,
-    NodeLogs,
-    AgentLogs,
-    ReconLogs,
-    ReconToolLogs,
-    ReconSessionLogs,
-    EventLogs,
-    ToolkitActionsLog,
-    SemanticOperationLogs,
-    SemanticOperationChainLogs,
 }
 
 impl VirtualTable {
     /// Canonical table name, matching `common::log_query_schema::TABLES`.
     pub fn name(&self) -> &'static str {
         match self {
+            VirtualTable::AgentLogs => "AgentLogs",
+            VirtualTable::EventLogs => "EventLogs",
+            VirtualTable::McpTrafficLogs => "McpTrafficLogs",
+            VirtualTable::NodeLogs => "NodeLogs",
+            VirtualTable::OrchestratorSessionLogs => "OrchestratorSessionLogs",
+            VirtualTable::ReconLogs => "ReconLogs",
+            VirtualTable::ReconSessionLogs => "ReconSessionLogs",
+            VirtualTable::ReconToolLogs => "ReconToolLogs",
+            VirtualTable::SemanticOperationChainLogs => "SemanticOperationChainLogs",
+            VirtualTable::SemanticOperationLogs => "SemanticOperationLogs",
+            VirtualTable::ToolkitActionsLog => "ToolkitActionsLog",
             VirtualTable::TrafficLogs => "TrafficLogs",
             VirtualTable::TrafficMatchLogs => "TrafficMatchLogs",
-            VirtualTable::NodeLogs => "NodeLogs",
-            VirtualTable::AgentLogs => "AgentLogs",
-            VirtualTable::ReconLogs => "ReconLogs",
-            VirtualTable::ReconToolLogs => "ReconToolLogs",
-            VirtualTable::ReconSessionLogs => "ReconSessionLogs",
-            VirtualTable::EventLogs => "EventLogs",
-            VirtualTable::ToolkitActionsLog => "ToolkitActionsLog",
-            VirtualTable::SemanticOperationLogs => "SemanticOperationLogs",
-            VirtualTable::SemanticOperationChainLogs => "SemanticOperationChainLogs",
         }
     }
 }
 
 pub const ALL_TABLES: &[VirtualTable] = &[
+    VirtualTable::AgentLogs,
+    VirtualTable::EventLogs,
+    VirtualTable::McpTrafficLogs,
+    VirtualTable::NodeLogs,
+    VirtualTable::OrchestratorSessionLogs,
+    VirtualTable::ReconLogs,
+    VirtualTable::ReconSessionLogs,
+    VirtualTable::ReconToolLogs,
+    VirtualTable::SemanticOperationChainLogs,
+    VirtualTable::SemanticOperationLogs,
+    VirtualTable::ToolkitActionsLog,
     VirtualTable::TrafficLogs,
     VirtualTable::TrafficMatchLogs,
-    VirtualTable::NodeLogs,
-    VirtualTable::AgentLogs,
-    VirtualTable::ReconLogs,
-    VirtualTable::ReconToolLogs,
-    VirtualTable::ReconSessionLogs,
-    VirtualTable::EventLogs,
-    VirtualTable::ToolkitActionsLog,
-    VirtualTable::SemanticOperationLogs,
-    VirtualTable::SemanticOperationChainLogs,
 ];
 
 pub fn resolve_table(name: &str) -> Option<VirtualTable> {
@@ -331,6 +337,38 @@ pub async fn materialize_toolkit_actions_log(
                 Value::String(
                     serde_json::to_string(&a.details).unwrap_or_else(|_| "{}".to_string()),
                 ),
+            ]
+        })
+        .collect();
+
+    Ok((columns, rows))
+}
+
+pub async fn materialize_orchestrator_session_logs(
+    database: &Arc<Database>,
+) -> anyhow::Result<(Vec<String>, Vec<Vec<Value>>)> {
+    let columns: Vec<String> = table_columns(VirtualTable::OrchestratorSessionLogs)
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+    let sessions = database.list_orchestrator_sessions(Some(500)).await?;
+    let rows: Vec<Vec<Value>> = sessions
+        .into_iter()
+        .map(|s| {
+            vec![
+                Value::String(s.updated_at),
+                Value::String(s.session_id),
+                Value::String(s.client_id),
+                s.provider.map(Value::String).unwrap_or(Value::Null),
+                s.model.map(Value::String).unwrap_or(Value::Null),
+                s.title.map(Value::String).unwrap_or(Value::Null),
+                Value::String(s.status),
+                Value::Number(s.message_count.into()),
+                Value::Number(s.prompt_tokens.into()),
+                Value::Number(s.completion_tokens.into()),
+                Value::Number(s.total_tokens.into()),
+                Value::String(s.created_at),
             ]
         })
         .collect();

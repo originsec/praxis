@@ -244,13 +244,12 @@ fn uia_find(parent_id: &str, config: &Table) -> Result<Option<String>> {
     let scope: Option<String> = config.get("scope").unwrap_or(None);
     let tree_scope = parse_tree_scope(scope);
 
-    with_element(parent_id, |el, automation| {
+    let found = with_element(parent_id, |el, automation| {
         let condition = build_condition(automation, config)?;
-        match el.find_first(tree_scope, &condition) {
-            Ok(found) => Ok(Some(store_element(found))),
-            Err(_) => Ok(None),
-        }
-    })
+        Ok(el.find_first(tree_scope, &condition).ok())
+    })?;
+
+    Ok(found.map(store_element))
 }
 
 //
@@ -324,18 +323,13 @@ fn uia_find_all(parent_id: &str, config: &Table) -> Result<Vec<String>> {
     let scope: Option<String> = config.get("scope").unwrap_or(None);
     let tree_scope = parse_tree_scope(scope);
 
-    with_element(parent_id, |el, automation| {
+    let found = with_element(parent_id, |el, automation| {
         let condition = build_condition(automation, config)?;
-        let found = el
-            .find_all(tree_scope, &condition)
-            .map_err(|e| anyhow!("find_all: {}", e))?;
+        el.find_all(tree_scope, &condition)
+            .map_err(|e| anyhow!("find_all: {}", e))
+    })?;
 
-        let mut ids = Vec::new();
-        for f in found {
-            ids.push(store_element(f));
-        }
-        Ok(ids)
-    })
+    Ok(found.into_iter().map(store_element).collect())
 }
 
 //
