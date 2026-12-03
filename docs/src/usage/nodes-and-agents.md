@@ -94,6 +94,7 @@ Agents are the AI assistants detected on each node. When a node fingerprints suc
 - **[OpenClaw](../connectors/openclaw.md)** - open-source always-on personal agent (`openclaw`)
 - **[Perplexity Comet](../connectors/comet.md)** - Perplexity's agentic browser (experimental)
 - **[Pi Coding Agent](../connectors/pi.md)** - minimal terminal coding harness (`pi`)
+- **[ACP harnesses](../connectors/acp.md)** - agents driven over the Agent Client Protocol: GitHub Copilot CLI, OpenCode, Goose, Kiro CLI, Kilo Code CLI, JetBrains Junie CLI, Qwen Code, Cline CLI, Augment Auggie CLI, Kimi Code CLI, Mistral Vibe, Qoder CLI, CodeBuddy Code, Devin CLI and Grok Build
 
 See [Agent Connectors](../connectors/overview.md) for the full connector list and platform notes.
 
@@ -142,14 +143,17 @@ change, restart the node or use its reset action so it fingerprints again.
 
 Different agents support different features:
 
-| Feature | Claude Code | Claude Bridge | Claude Desktop | Antigravity | Codex | Cursor | Droid | Gemini | M365 Copilot | Pi |
-|---------|-------------|---------------|----------------|-------------|-------|--------|-------|--------|--------------|----|
-| Static Recon | ✓ | - | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Semantic Recon | ✓ | - | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Sessions | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (ACP) | ✓ | ✓ (ACP) | ✓ | ✓ |
-| Config Editing | ✓ | - | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | - | ✓ |
-| MCP Discovery | ✓ | - | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | - | - |
-| Traffic Intercept | ✓ | - | ✓ | - | - | ✓ | ✓ | ✓ | ✓ | - |
+| Feature | Claude Code | Claude Bridge | Claude Desktop | Antigravity | Codex | Cursor | Droid | Gemini | M365 Copilot | Pi | ACP harnesses |
+|---------|-------------|---------------|----------------|-------------|-------|--------|-------|--------|--------------|----|---------------|
+| Static Recon | ✓ | - | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Semantic Recon | ✓ | - | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Sessions | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (ACP) | ✓ | ✓ (ACP) | ✓ | ✓ | ✓ (ACP) |
+| Config Editing | ✓ | - | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | - | ✓ | ✓ |
+| MCP Discovery | ✓ | - | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | - | - | ✓ |
+| Traffic Intercept | ✓ | - | ✓ | - | - | ✓ | ✓ | ✓ | ✓ | - | ✓¹ |
+
+¹ ACP harnesses ship default intercept targets where the agent talks to a
+vendor-hosted endpoint; see [ACP Harnesses](../connectors/acp.md#harnesses).
 
 The agentic-app and browser connectors:
 
