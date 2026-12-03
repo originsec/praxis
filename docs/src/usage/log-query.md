@@ -62,6 +62,25 @@ Currently connected nodes (in-memory).
 | os_details | Operating system details |
 | intercept_active | Whether interception is active |
 
+### OrchestratorSessionLogs
+
+Persisted server-side orchestrator sessions stored in the service database.
+
+| Column | Description |
+|--------|-------------|
+| timestamp | Last update time |
+| session_id | Orchestrator session identifier |
+| client_id | Client identifier |
+| provider | LLM provider |
+| model | LLM model |
+| title | Session title (derived from first user prompt) |
+| status | Session status: `active` or `closed` |
+| message_count | Number of persisted messages (prompts, responses, tool calls/results) |
+| prompt_tokens | Cumulative prompt tokens used |
+| completion_tokens | Cumulative completion tokens used |
+| total_tokens | Cumulative total tokens used |
+| created_at | Creation time |
+
 ### ReconLogs
 
 Summary of reconnaissance results per node+agent.

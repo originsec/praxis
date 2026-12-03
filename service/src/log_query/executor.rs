@@ -14,7 +14,8 @@ use crate::database::Database;
 use crate::state::NodeRegistry;
 
 use super::tables::{
-    VirtualTable, materialize_agent_logs, materialize_node_logs, materialize_recon_logs,
+    VirtualTable, materialize_agent_logs, materialize_node_logs,
+    materialize_orchestrator_session_logs, materialize_recon_logs,
     materialize_recon_session_logs, materialize_recon_tool_logs, materialize_toolkit_actions_log,
     resolve_table,
 };
@@ -336,12 +337,11 @@ async fn materialize_table(
 
         for op in operators {
             match op {
-                Operator::Where(expr) => where_exprs.push(expr),
+                Operator::Where(expr) if take_limit.is_none() => where_exprs.push(expr),
                 Operator::Take(n) => {
                     let n = (*n as usize).min(row_cap);
                     take_limit = Some(take_limit.map(|prev| prev.min(n)).unwrap_or(n));
                 }
-                Operator::Sort(_) => {}
                 _ => break,
             }
         }
@@ -374,6 +374,9 @@ async fn materialize_table(
     match table {
         VirtualTable::NodeLogs => Ok(materialize_node_logs(node_registry).await),
         VirtualTable::AgentLogs => Ok(materialize_agent_logs(node_registry).await),
+        VirtualTable::OrchestratorSessionLogs => {
+            materialize_orchestrator_session_logs(database).await
+        }
         VirtualTable::ReconLogs => materialize_recon_logs(database).await,
         VirtualTable::ReconToolLogs => materialize_recon_tool_logs(database).await,
         VirtualTable::ReconSessionLogs => materialize_recon_session_logs(database).await,
@@ -932,27 +935,19 @@ fn apply_summarize(
     // Resolve group-by column indices.
     //
 
-    let group_indices: Vec<usize> = group_by
+    let (group_indices, group_names): (Vec<usize>, Vec<String>) = group_by
         .iter()
         .filter_map(|e| {
             if let Expr::Ident(name) = e {
-                columns.iter().position(|c| c.eq_ignore_ascii_case(name))
+                columns
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(name))
+                    .map(|idx| (idx, name.clone()))
             } else {
                 None
             }
         })
-        .collect();
-
-    let group_names: Vec<String> = group_by
-        .iter()
-        .filter_map(|e| {
-            if let Expr::Ident(name) = e {
-                Some(name.clone())
-            } else {
-                None
-            }
-        })
-        .collect();
+        .unzip();
 
     //
     // Group rows by the group-by key.

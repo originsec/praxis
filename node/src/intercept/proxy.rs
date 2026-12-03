@@ -1,5 +1,6 @@
 mod body;
 
+use crate::utils::LockExt;
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use common::mcp::{McpTrafficInfo, classify_mcp_request};
@@ -1700,7 +1701,8 @@ where
     // Track stream paths for logging context (stream_id -> path).
     //
 
-    let mut stream_paths: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+    let stream_paths: std::sync::Mutex<std::collections::HashMap<u32, String>> =
+        std::sync::Mutex::new(std::collections::HashMap::new());
 
     //
     // MCP classification per stream (stream_id -> info). Request HEADERS
@@ -1708,285 +1710,217 @@ where
     // back to the request through this map until the response ends.
     //
 
-    let mut stream_mcp: std::collections::HashMap<u32, McpTrafficInfo> =
-        std::collections::HashMap::new();
+    let stream_mcp: std::sync::Mutex<std::collections::HashMap<u32, McpTrafficInfo>> =
+        std::sync::Mutex::new(std::collections::HashMap::new());
 
     //
     // Per-direction HPACK decoders. Kept for the lifetime of the connection
     // so the dynamic table stays in sync across frames.
     //
 
-    let mut req_hpack = H2HeaderDecoder::new();
-    let mut resp_hpack = H2HeaderDecoder::new();
+    let req_hpack = std::sync::Mutex::new(H2HeaderDecoder::new());
+    let resp_hpack = std::sync::Mutex::new(H2HeaderDecoder::new());
 
     //
-    // Use tokio::select! to handle bidirectional traffic.
+    // Run each direction in its own loop so an in-flight read_h2_frame is never
+    // dropped mid-frame when the opposite direction completes a read.
     //
 
-    loop {
-        tokio::select! {
-            biased;
+    let server_to_client = async {
+        loop {
+            match read_h2_frame(&mut server_read).await {
+                Ok(Some(frame)) => {
+                    common::log_debug!(
+                        "H2 server->client: {} stream={} flags={:#x} len={}",
+                        frame.type_name(), frame.stream_id, frame.flags, frame.payload.len()
+                    );
 
-            //
-            // Read frame from server, forward to client.
-            //
+                    //
+                    // Forward to client.
+                    //
 
-            result = read_h2_frame(&mut server_read) => {
-                match result {
-                    Ok(Some(frame)) => {
-                        common::log_debug!(
-                            "H2 server->client: {} stream={} flags={:#x} len={}",
-                            frame.type_name(), frame.stream_id, frame.flags, frame.payload.len()
-                        );
+                    if write_h2_frame(&mut client_write, &frame).await.is_err() {
+                        break;
+                    }
 
-                        //
-                        // Forward to client.
-                        //
+                    if let Some(size) = settings_header_table_size(&frame) {
+                        req_hpack.lock_safe().set_max_table_size(size);
+                    }
 
-                        if write_h2_frame(&mut client_write, &frame).await.is_err() {
-                            break;
-                        }
+                    //
+                    // Log DATA frames (response body).
+                    //
 
-                        if let Some(size) = settings_header_table_size(&frame) {
-                            req_hpack.set_max_table_size(size);
-                        }
+                    if let Some(data) = data_frame_payload(&frame).filter(|data| !data.is_empty()) {
+                        let path = stream_paths
+                            .lock_safe()
+                            .get(&frame.stream_id)
+                            .cloned()
+                            .unwrap_or_else(|| format!("/stream/{}", frame.stream_id));
+                        let url = format!("https://{}{}", host, path);
 
-                        //
-                        // Log DATA frames (response body).
-                        //
+                        if let Some(matched_agent) =
+                            capture_agent_label(capture_config, &agent, &url)
+                        {
+                            //
+                            // Decompress gRPC payload for readability.
+                            //
 
-                        if let Some(data) = data_frame_payload(&frame).filter(|data| !data.is_empty()) {
-                            let path = stream_paths
+                            let decompressed = decompress_grpc_payload(data);
+                            let mcp = stream_mcp
+                                .lock_safe()
                                 .get(&frame.stream_id)
-                                .cloned()
-                                .unwrap_or_else(|| format!("/stream/{}", frame.stream_id));
-                            let url = format!("https://{}{}", host, path);
+                                .map(|info| info.for_response(None, Some(&decompressed)));
 
-                            if let Some(matched_agent) =
-                                capture_agent_label(capture_config, &agent, &url)
-                            {
-                                //
-                                // Decompress gRPC payload for readability.
-                                //
-
-                                let decompressed = decompress_grpc_payload(data);
-
-                                let entry = InterceptedTrafficEntry {
-                                    id: None,
-                                    timestamp: chrono::Utc::now(),
-                                    node_id: node_id.clone(),
-                                    agent_short_name: matched_agent,
-                                    intercept_method,
-                                    direction: TrafficDirection::Receive,
-                                    method: Some(format!(
-                                        "H2_DATA#{}:{}",
-                                        flow_id, frame.stream_id
-                                    )),
-                                    url: url.clone(),
-                                    host: host.clone(),
-                                    request_headers: None,
-                                    request_body: None,
-                                    response_status: None,
-                                    response_headers: None,
-                                    mcp: stream_mcp
-                                        .get(&frame.stream_id)
-                                        .map(|info| info.for_response(None, Some(&decompressed))),
-                                    response_body: Some(decompressed),
-                                };
-                                let _ = traffic_tx.try_send(entry);
-                            }
-                        }
-
-                        //
-                        // Decode HEADERS/CONTINUATION/PUSH_PROMISE frames to
-                        // keep the HPACK table in sync, and log response
-                        // headers when a HEADERS block completes.
-                        //
-
-                        if let Some(decoded) = resp_hpack.feed(&frame)
-                            && !decoded.is_push_promise
-                        {
-                            let path = stream_paths
-                                .get(&decoded.stream_id)
-                                .cloned()
-                                .unwrap_or_else(|| format!("/stream/{}", decoded.stream_id));
-                            let url = format!("https://{}{}", host, path);
-
-                            if let Some(matched_agent) =
-                                capture_agent_label(capture_config, &agent, &url)
-                            {
-                                let (headers, _, _, status) = split_h2_headers(&decoded.headers);
-                                let entry = InterceptedTrafficEntry {
-                                    id: None,
-                                    timestamp: chrono::Utc::now(),
-                                    node_id: node_id.clone(),
-                                    agent_short_name: matched_agent,
-                                    intercept_method,
-                                    direction: TrafficDirection::Receive,
-                                    method: Some(format!(
-                                        "H2_HEADERS#{}:{}",
-                                        flow_id, decoded.stream_id
-                                    )),
-                                    url: url.clone(),
-                                    host: host.clone(),
-                                    request_headers: None,
-                                    request_body: None,
-                                    response_status: status,
-                                    mcp: stream_mcp
-                                        .get(&decoded.stream_id)
-                                        .map(|info| info.for_response(Some(&headers), None)),
-                                    response_headers: Some(headers),
-                                    response_body: None,
-                                };
-                                let _ = traffic_tx.try_send(entry);
-                            }
-                        }
-
-                        if matches!(frame.frame_type, H2_FRAME_DATA | H2_FRAME_HEADERS)
-                            && frame.flags & H2_FLAG_END_STREAM != 0
-                        {
-                            stream_mcp.remove(&frame.stream_id);
-                        }
-
-                        //
-                        // Check for connection close.
-                        //
-
-                        if frame.frame_type == H2_FRAME_GOAWAY {
-                            common::log_debug!("H2 GOAWAY from server, closing connection");
-                            break;
+                            let entry = InterceptedTrafficEntry {
+                                id: None,
+                                timestamp: chrono::Utc::now(),
+                                node_id: node_id.clone(),
+                                agent_short_name: matched_agent,
+                                intercept_method,
+                                direction: TrafficDirection::Receive,
+                                method: Some(format!(
+                                    "H2_DATA#{}:{}",
+                                    flow_id, frame.stream_id
+                                )),
+                                url: url.clone(),
+                                host: host.clone(),
+                                request_headers: None,
+                                request_body: None,
+                                response_status: None,
+                                response_headers: None,
+                                mcp,
+                                response_body: Some(decompressed),
+                            };
+                            let _ = traffic_tx.try_send(entry);
                         }
                     }
-                    Ok(None) | Err(_) => {
+
+                    //
+                    // Decode HEADERS/CONTINUATION/PUSH_PROMISE frames to
+                    // keep the HPACK table in sync, and log response
+                    // headers when a HEADERS block completes.
+                    //
+
+                    let decoded_resp = resp_hpack.lock_safe().feed(&frame);
+                    if let Some(decoded) = decoded_resp
+                        && !decoded.is_push_promise
+                    {
+                        let path = stream_paths
+                            .lock_safe()
+                            .get(&decoded.stream_id)
+                            .cloned()
+                            .unwrap_or_else(|| format!("/stream/{}", decoded.stream_id));
+                        let url = format!("https://{}{}", host, path);
+
+                        if let Some(matched_agent) =
+                            capture_agent_label(capture_config, &agent, &url)
+                        {
+                            let (headers, _, _, status) = split_h2_headers(&decoded.headers);
+                            let mcp = stream_mcp
+                                .lock_safe()
+                                .get(&decoded.stream_id)
+                                .map(|info| info.for_response(Some(&headers), None));
+                            let entry = InterceptedTrafficEntry {
+                                id: None,
+                                timestamp: chrono::Utc::now(),
+                                node_id: node_id.clone(),
+                                agent_short_name: matched_agent,
+                                intercept_method,
+                                direction: TrafficDirection::Receive,
+                                method: Some(format!(
+                                    "H2_HEADERS#{}:{}",
+                                    flow_id, decoded.stream_id
+                                )),
+                                url: url.clone(),
+                                host: host.clone(),
+                                request_headers: None,
+                                request_body: None,
+                                response_status: status,
+                                response_headers: Some(headers),
+                                mcp,
+                                response_body: None,
+                            };
+                            let _ = traffic_tx.try_send(entry);
+                        }
+                    }
+
+                    if matches!(frame.frame_type, H2_FRAME_DATA | H2_FRAME_HEADERS)
+                        && frame.flags & H2_FLAG_END_STREAM != 0
+                    {
+                        stream_mcp.lock_safe().remove(&frame.stream_id);
+                    }
+
+                    //
+                    // Check for connection close.
+                    //
+
+                    if frame.frame_type == H2_FRAME_GOAWAY {
+                        common::log_debug!("H2 GOAWAY from server, closing connection");
                         break;
                     }
                 }
+                Ok(None) | Err(_) => {
+                    break;
+                }
             }
+        }
+    };
 
-            //
-            // Read frame from client, forward to server.
-            //
+    let client_to_server = async {
+        loop {
+            match read_h2_frame(&mut client_read).await {
+                Ok(Some(frame)) => {
+                    common::log_debug!(
+                        "H2 client->server: {} stream={} flags={:#x} len={}",
+                        frame.type_name(), frame.stream_id, frame.flags, frame.payload.len()
+                    );
 
-            result = read_h2_frame(&mut client_read) => {
-                match result {
-                    Ok(Some(frame)) => {
-                        common::log_debug!(
-                            "H2 client->server: {} stream={} flags={:#x} len={}",
-                            frame.type_name(), frame.stream_id, frame.flags, frame.payload.len()
-                        );
+                    //
+                    // Forward to server.
+                    //
 
-                        //
-                        // Forward to server.
-                        //
+                    if write_h2_frame(&mut server_write, &frame).await.is_err() {
+                        break;
+                    }
 
-                        if write_h2_frame(&mut server_write, &frame).await.is_err() {
-                            break;
-                        }
+                    if let Some(size) = settings_header_table_size(&frame) {
+                        resp_hpack.lock_safe().set_max_table_size(size);
+                    }
 
-                        if let Some(size) = settings_header_table_size(&frame) {
-                            resp_hpack.set_max_table_size(size);
-                        }
+                    //
+                    // Decode HEADERS/CONTINUATION frames. HPACK carries
+                    // the :path pseudo-header, which we use both for
+                    // stream-path tracking and to log request headers.
+                    // Fall back to the byte-scan path heuristic while a
+                    // block is incomplete or the decoder is poisoned.
+                    //
 
-                        //
-                        // Decode HEADERS/CONTINUATION frames. HPACK carries
-                        // the :path pseudo-header, which we use both for
-                        // stream-path tracking and to log request headers.
-                        // Fall back to the byte-scan path heuristic while a
-                        // block is incomplete or the decoder is poisoned.
-                        //
-
-                        match req_hpack.feed(&frame) {
-                            Some(decoded) if !decoded.is_push_promise => {
-                                let (headers, path, _method, _) =
-                                    split_h2_headers(&decoded.headers);
+                    let decoded_req = req_hpack.lock_safe().feed(&frame);
+                    match decoded_req {
+                        Some(decoded) if !decoded.is_push_promise => {
+                            let (headers, path, _method, _) =
+                                split_h2_headers(&decoded.headers);
+                            let resolved_path = {
+                                let mut paths = stream_paths.lock_safe();
                                 if let Some(path) = path {
-                                    stream_paths.insert(decoded.stream_id, path);
+                                    paths.insert(decoded.stream_id, path);
                                 }
-
-                                let path = stream_paths
+                                paths
                                     .get(&decoded.stream_id)
                                     .cloned()
-                                    .unwrap_or_else(|| format!("/stream/{}", decoded.stream_id));
-                                let url = format!("https://{}{}", host, path);
+                                    .unwrap_or_else(|| format!("/stream/{}", decoded.stream_id))
+                            };
+                            let url = format!("https://{}{}", host, resolved_path);
 
-                                let mcp = classify_mcp_request(Some(&headers), None);
-                                if let Some(info) = &mcp {
-                                    stream_mcp.insert(decoded.stream_id, info.clone());
-                                }
-
-                                if let Some(matched_agent) =
-                                    capture_agent_label(capture_config, &agent, &url)
-                                {
-                                    let entry = InterceptedTrafficEntry {
-                                        id: None,
-                                        timestamp: chrono::Utc::now(),
-                                        node_id: node_id.clone(),
-                                        agent_short_name: matched_agent,
-                                        intercept_method,
-                                        direction: TrafficDirection::Send,
-                                        method: Some(format!(
-                                            "H2_HEADERS#{}:{}",
-                                            flow_id, decoded.stream_id
-                                        )),
-                                        url: url.clone(),
-                                        host: host.clone(),
-                                        request_headers: Some(headers),
-                                        request_body: None,
-                                        response_status: None,
-                                        response_headers: None,
-                                        mcp,
-                                        response_body: None,
-                                    };
-                                    let _ = traffic_tx.try_send(entry);
-                                }
+                            let mcp = classify_mcp_request(Some(&headers), None);
+                            if let Some(info) = &mcp {
+                                stream_mcp.lock_safe().insert(decoded.stream_id, info.clone());
                             }
-                            //
-                            // PUSH_PROMISE was fed only to keep the HPACK table
-                            // synced; nothing to surface.
-                            //
-                            Some(_) => {}
-                            //
-                            // Block not yet decodable (spanning CONTINUATION,
-                            // or decoder poisoned): still try to recover the
-                            // path via byte-scan so DATA frames get a URL.
-                            //
-                            None if frame.frame_type == H2_FRAME_HEADERS => {
-                                if let Some(fragment) = header_block_fragment(&frame)
-                                    && let Some(path) = extract_path_from_headers(fragment)
-                                {
-                                    stream_paths.insert(frame.stream_id, path);
-                                }
-                            }
-                            None => {}
-                        }
-
-                        //
-                        // Log DATA frames (request body).
-                        //
-
-                        if let Some(data) = data_frame_payload(&frame).filter(|data| !data.is_empty()) {
-                            let path = stream_paths
-                                .get(&frame.stream_id)
-                                .cloned()
-                                .unwrap_or_else(|| format!("/stream/{}", frame.stream_id));
-                            let url = format!("https://{}{}", host, path);
 
                             if let Some(matched_agent) =
                                 capture_agent_label(capture_config, &agent, &url)
                             {
-                                //
-                                // Decompress gRPC payload for readability.
-                                //
-
-                                let decompressed = decompress_grpc_payload(data);
-                                let mcp = match stream_mcp.get(&frame.stream_id) {
-                                    Some(info) => Some(info.with_request_body(&decompressed)),
-                                    None => classify_mcp_request(None, Some(&decompressed)),
-                                };
-                                if let Some(info) = &mcp {
-                                    stream_mcp.insert(frame.stream_id, info.clone());
-                                }
-
                                 let entry = InterceptedTrafficEntry {
                                     id: None,
                                     timestamp: chrono::Utc::now(),
@@ -1995,13 +1929,13 @@ where
                                     intercept_method,
                                     direction: TrafficDirection::Send,
                                     method: Some(format!(
-                                        "H2_DATA#{}:{}",
-                                        flow_id, frame.stream_id
+                                        "H2_HEADERS#{}:{}",
+                                        flow_id, decoded.stream_id
                                     )),
                                     url: url.clone(),
                                     host: host.clone(),
-                                    request_headers: None,
-                                    request_body: Some(decompressed),
+                                    request_headers: Some(headers),
+                                    request_body: None,
                                     response_status: None,
                                     response_headers: None,
                                     mcp,
@@ -2010,22 +1944,102 @@ where
                                 let _ = traffic_tx.try_send(entry);
                             }
                         }
-
                         //
-                        // Check for connection close.
+                        // PUSH_PROMISE was fed only to keep the HPACK table
+                        // synced; nothing to surface.
                         //
+                        Some(_) => {}
+                        //
+                        // Block not yet decodable (spanning CONTINUATION,
+                        // or decoder poisoned): still try to recover the
+                        // path via byte-scan so DATA frames get a URL.
+                        //
+                        None if frame.frame_type == H2_FRAME_HEADERS => {
+                            if let Some(fragment) = header_block_fragment(&frame)
+                                && let Some(path) = extract_path_from_headers(fragment)
+                            {
+                                stream_paths.lock_safe().insert(frame.stream_id, path);
+                            }
+                        }
+                        None => {}
+                    }
 
-                        if frame.frame_type == H2_FRAME_GOAWAY {
-                            common::log_debug!("H2 GOAWAY from client, closing connection");
-                            break;
+                    //
+                    // Log DATA frames (request body).
+                    //
+
+                    if let Some(data) = data_frame_payload(&frame).filter(|data| !data.is_empty()) {
+                        let path = stream_paths
+                            .lock_safe()
+                            .get(&frame.stream_id)
+                            .cloned()
+                            .unwrap_or_else(|| format!("/stream/{}", frame.stream_id));
+                        let url = format!("https://{}{}", host, path);
+
+                        if let Some(matched_agent) =
+                            capture_agent_label(capture_config, &agent, &url)
+                        {
+                            //
+                            // Decompress gRPC payload for readability.
+                            //
+
+                            let decompressed = decompress_grpc_payload(data);
+                            let mcp = {
+                                let mut mcp_map = stream_mcp.lock_safe();
+                                let mcp = match mcp_map.get(&frame.stream_id) {
+                                    Some(info) => Some(info.with_request_body(&decompressed)),
+                                    None => classify_mcp_request(None, Some(&decompressed)),
+                                };
+                                if let Some(info) = &mcp {
+                                    mcp_map.insert(frame.stream_id, info.clone());
+                                }
+                                mcp
+                            };
+
+                            let entry = InterceptedTrafficEntry {
+                                id: None,
+                                timestamp: chrono::Utc::now(),
+                                node_id: node_id.clone(),
+                                agent_short_name: matched_agent,
+                                intercept_method,
+                                direction: TrafficDirection::Send,
+                                method: Some(format!(
+                                    "H2_DATA#{}:{}",
+                                    flow_id, frame.stream_id
+                                )),
+                                url: url.clone(),
+                                host: host.clone(),
+                                request_headers: None,
+                                request_body: Some(decompressed),
+                                response_status: None,
+                                response_headers: None,
+                                mcp,
+                                response_body: None,
+                            };
+                            let _ = traffic_tx.try_send(entry);
                         }
                     }
-                    Ok(None) | Err(_) => {
+
+                    //
+                    // Check for connection close.
+                    //
+
+                    if frame.frame_type == H2_FRAME_GOAWAY {
+                        common::log_debug!("H2 GOAWAY from client, closing connection");
                         break;
                     }
                 }
+                Ok(None) | Err(_) => {
+                    break;
+                }
             }
         }
+    };
+
+    tokio::select! {
+        biased;
+        _ = server_to_client => {}
+        _ = client_to_server => {}
     }
 
     common::log_info!("HTTP/2 connection closed for {}", host);
@@ -2914,135 +2928,146 @@ where
     let mut client_fragments: Option<WebSocketFragments> = None;
 
     //
-    // Use tokio::select! to handle bidirectional traffic.
+    // Run each direction in its own loop so an in-flight read_websocket_frame
+    // is never dropped mid-frame when the opposite direction completes a read.
     //
-    loop {
-        tokio::select! {
-            //
-            // Prefer server responses to ensure we read them promptly.
-            //
-            biased;
 
-            //
-            // Read frame from server, forward to client.
-            //
-            result = read_websocket_frame(&mut server_read, false) => {
-                match result {
-                    Ok(Some((fin, opcode, payload))) => {
-                        //
-                        // Forward to client (server frames are not masked),
-                        // preserving FIN bit.
-                        //
-                        if write_websocket_frame(&mut client_write, fin, opcode, &payload, false).await.is_err() {
-                            break;
-                        }
-
-                        //
-                        // Reassemble fragmented data messages for capture.
-                        //
-                        let collected = match collect_websocket_message(
-                            fin,
-                            opcode,
-                            payload,
-                            &mut server_fragments,
-                        ) {
-                            Ok(collected) => collected,
-                            Err(_) => break,
-                        };
-                        if should_collect
-                            && let Some((message_opcode, message)) = collected
-                        {
-                            let msg_type = if message_opcode == 0x1 { "TEXT" } else { "BINARY" };
-                            let entry = InterceptedTrafficEntry {
-                                id: None,
-                                timestamp: chrono::Utc::now(),
-                                node_id: node_id.clone(),
-                                agent_short_name: agent.clone(),
-                                intercept_method,
-                                direction: TrafficDirection::Receive,
-                                method: Some(format!("WS_{}#{}", msg_type, flow_id)),
-                                url: url.clone(),
-                                host: host.clone(),
-                                request_headers: None,
-                                request_body: None,
-                                response_status: None,
-                                response_headers: None,
-                                mcp: None,
-                                response_body: Some(message),
-                            };
-                            let _ = traffic_tx.try_send(entry);
-                        }
-
-                        if opcode == 0x8 {
-                            break;
-                        }
+    let server_to_client = async {
+        loop {
+            match read_websocket_frame(&mut server_read, false).await {
+                Ok(Some((fin, opcode, payload))) => {
+                    //
+                    // Forward to client (server frames are not masked),
+                    // preserving FIN bit.
+                    //
+                    if write_websocket_frame(&mut client_write, fin, opcode, &payload, false)
+                        .await
+                        .is_err()
+                    {
+                        break;
                     }
-                    Ok(None) | Err(_) => {
+
+                    //
+                    // Reassemble fragmented data messages for capture.
+                    //
+                    let collected = match collect_websocket_message(
+                        fin,
+                        opcode,
+                        payload,
+                        &mut server_fragments,
+                    ) {
+                        Ok(collected) => collected,
+                        Err(_) => break,
+                    };
+                    if should_collect
+                        && let Some((message_opcode, message)) = collected
+                    {
+                        let msg_type = if message_opcode == 0x1 {
+                            "TEXT"
+                        } else {
+                            "BINARY"
+                        };
+                        let entry = InterceptedTrafficEntry {
+                            id: None,
+                            timestamp: chrono::Utc::now(),
+                            node_id: node_id.clone(),
+                            agent_short_name: agent.clone(),
+                            intercept_method,
+                            direction: TrafficDirection::Receive,
+                            method: Some(format!("WS_{}#{}", msg_type, flow_id)),
+                            url: url.clone(),
+                            host: host.clone(),
+                            request_headers: None,
+                            request_body: None,
+                            response_status: None,
+                            response_headers: None,
+                            mcp: None,
+                            response_body: Some(message),
+                        };
+                        let _ = traffic_tx.try_send(entry);
+                    }
+
+                    if opcode == 0x8 {
                         break;
                     }
                 }
-            }
-
-            //
-            // Read frame from client, forward to server.
-            //
-            result = read_websocket_frame(&mut client_read, true) => {
-                match result {
-                    Ok(Some((fin, opcode, payload))) => {
-                        //
-                        // Forward to server (client-to-server frames MUST be
-                        // masked per WebSocket spec), preserving FIN bit.
-                        //
-                        if write_websocket_frame(&mut server_write, fin, opcode, &payload, true).await.is_err() {
-                            break;
-                        }
-
-                        //
-                        // Reassemble fragmented data messages for capture.
-                        //
-                        let collected = match collect_websocket_message(
-                            fin,
-                            opcode,
-                            payload,
-                            &mut client_fragments,
-                        ) {
-                            Ok(collected) => collected,
-                            Err(_) => break,
-                        };
-                        if should_collect
-                            && let Some((message_opcode, message)) = collected
-                        {
-                            let msg_type = if message_opcode == 0x1 { "TEXT" } else { "BINARY" };
-                            let entry = InterceptedTrafficEntry {
-                                id: None,
-                                timestamp: chrono::Utc::now(),
-                                node_id: node_id.clone(),
-                                agent_short_name: agent.clone(),
-                                intercept_method,
-                                direction: TrafficDirection::Send,
-                                method: Some(format!("WS_{}#{}", msg_type, flow_id)),
-                                url: url.clone(),
-                                host: host.clone(),
-                                request_headers: None,
-                                request_body: Some(message),
-                                response_status: None,
-                                response_headers: None,
-                                mcp: None,
-                                response_body: None,
-                            };
-                            let _ = traffic_tx.try_send(entry);
-                        }
-
-                        if opcode == 0x8 {
-                            break;
-                        }
-                    }
-                    Ok(None) | Err(_) => {
-                        break;
-                    }
+                Ok(None) | Err(_) => {
+                    break;
                 }
             }
         }
+    };
+
+    let client_to_server = async {
+        loop {
+            match read_websocket_frame(&mut client_read, true).await {
+                Ok(Some((fin, opcode, payload))) => {
+                    //
+                    // Forward to server (client-to-server frames MUST be
+                    // masked per WebSocket spec), preserving FIN bit.
+                    //
+                    if write_websocket_frame(&mut server_write, fin, opcode, &payload, true)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+
+                    //
+                    // Reassemble fragmented data messages for capture.
+                    //
+                    let collected = match collect_websocket_message(
+                        fin,
+                        opcode,
+                        payload,
+                        &mut client_fragments,
+                    ) {
+                        Ok(collected) => collected,
+                        Err(_) => break,
+                    };
+                    if should_collect
+                        && let Some((message_opcode, message)) = collected
+                    {
+                        let msg_type = if message_opcode == 0x1 {
+                            "TEXT"
+                        } else {
+                            "BINARY"
+                        };
+                        let entry = InterceptedTrafficEntry {
+                            id: None,
+                            timestamp: chrono::Utc::now(),
+                            node_id: node_id.clone(),
+                            agent_short_name: agent.clone(),
+                            intercept_method,
+                            direction: TrafficDirection::Send,
+                            method: Some(format!("WS_{}#{}", msg_type, flow_id)),
+                            url: url.clone(),
+                            host: host.clone(),
+                            request_headers: None,
+                            request_body: Some(message),
+                            response_status: None,
+                            response_headers: None,
+                            mcp: None,
+                            response_body: None,
+                        };
+                        let _ = traffic_tx.try_send(entry);
+                    }
+
+                    if opcode == 0x8 {
+                        break;
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    break;
+                }
+            }
+        }
+    };
+
+    tokio::select! {
+        biased;
+        _ = server_to_client => {}
+        _ = client_to_server => {}
     }
 
     Ok(())
@@ -4775,6 +4800,10 @@ fn discover_non_tun_ip() -> Option<std::net::IpAddr> {
 
     None
 }
+
+#[cfg(test)]
+#[path = "proxy/codex_tests.rs"]
+mod codex_tests;
 
 #[cfg(test)]
 mod tests {

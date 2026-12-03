@@ -154,7 +154,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 //
 // Supports two modes:
 //   - Environment variable (WebView2): set debug_port_env_var + debug_port_format
-//   - CLI argument (Electron): set debug_port_cli_arg
+//   - CLI argument (Electron/M365 Copilot): set debug_port_cli_arg
 //
 // Config table fields:
 //   process_path        (string)  Path to the executable
@@ -268,8 +268,22 @@ fn cdp_spawn_and_connect(config: &Table) -> Result<(String, Option<String>)> {
     #[cfg(not(windows))]
     let desktop_id: Option<String> = None;
 
-    let ws_url = block_on(discover_ws_url(port))?;
-    let page = block_on(connect_to_devtools_chrome(&ws_url))?;
+    let connect_result: Result<_> = (|| {
+        let ws_url = block_on(discover_ws_url(port))?;
+        block_on(connect_to_devtools_chrome(&ws_url))
+    })();
+
+    let page = match connect_result {
+        Ok(page) => page,
+        Err(e) => {
+            crate::utils::terminate_process_tree(pid);
+            #[cfg(windows)]
+            if let Some(ref id) = desktop_id {
+                super::runtime::release_desktop_handle(id);
+            }
+            return Err(e);
+        }
+    };
 
     let handle = uuid::Uuid::new_v4().to_string();
     let mut map = CDP_CONNECTIONS.lock_safe();

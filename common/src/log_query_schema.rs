@@ -174,6 +174,61 @@ pub const TABLES: &[TableSchema] = &[
         ],
     },
     TableSchema {
+        name: "OrchestratorSessionLogs",
+        description: "Persisted server-side orchestrator sessions",
+        source: "DB",
+        columns: &[
+            ColumnSchema {
+                name: "timestamp",
+                description: "Last update time",
+            },
+            ColumnSchema {
+                name: "session_id",
+                description: "Session identifier",
+            },
+            ColumnSchema {
+                name: "client_id",
+                description: "Client identifier",
+            },
+            ColumnSchema {
+                name: "provider",
+                description: "LLM provider",
+            },
+            ColumnSchema {
+                name: "model",
+                description: "LLM model",
+            },
+            ColumnSchema {
+                name: "title",
+                description: "Session title",
+            },
+            ColumnSchema {
+                name: "status",
+                description: "active or closed",
+            },
+            ColumnSchema {
+                name: "message_count",
+                description: "Persisted message count",
+            },
+            ColumnSchema {
+                name: "prompt_tokens",
+                description: "Prompt tokens used",
+            },
+            ColumnSchema {
+                name: "completion_tokens",
+                description: "Completion tokens used",
+            },
+            ColumnSchema {
+                name: "total_tokens",
+                description: "Total tokens used",
+            },
+            ColumnSchema {
+                name: "created_at",
+                description: "Creation time",
+            },
+        ],
+    },
+    TableSchema {
         name: "ReconLogs",
         description: "Recon summary per node+agent",
         source: "DB",

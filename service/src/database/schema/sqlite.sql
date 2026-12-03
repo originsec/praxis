@@ -301,3 +301,32 @@ CREATE TABLE IF NOT EXISTS toolkit_actions (
 );
 CREATE INDEX IF NOT EXISTS idx_toolkit_actions_execution ON toolkit_actions(execution_id);
 CREATE INDEX IF NOT EXISTS idx_toolkit_actions_created_at ON toolkit_actions(created_at DESC);
+
+-- Persistent server-side orchestrator sessions
+CREATE TABLE IF NOT EXISTS orchestrator_sessions (
+    session_id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    provider TEXT,
+    model TEXT,
+    title TEXT,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_orchestrator_sessions_updated_at ON orchestrator_sessions(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS orchestrator_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tool_name TEXT,
+    tool_call_id TEXT,
+    is_error INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES orchestrator_sessions(session_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_orchestrator_messages_session_id ON orchestrator_messages(session_id, id ASC);

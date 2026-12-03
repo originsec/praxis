@@ -576,14 +576,17 @@ fn func_to_sql(
         "isnull" | "isempty" => {
             let (col_sql, col_params) = single_arg_sql(args, idx, col_map)?;
             Ok((
-                format!("({} IS NULL OR {} = '')", col_sql, col_sql),
+                format!("({} IS NULL OR CAST({} AS TEXT) = '')", col_sql, col_sql),
                 col_params,
             ))
         }
         "isnotnull" | "isnotempty" => {
             let (col_sql, col_params) = single_arg_sql(args, idx, col_map)?;
             Ok((
-                format!("({} IS NOT NULL AND {} != '')", col_sql, col_sql),
+                format!(
+                    "({} IS NOT NULL AND CAST({} AS TEXT) != '')",
+                    col_sql, col_sql
+                ),
                 col_params,
             ))
         }
@@ -748,6 +751,12 @@ fn convert_rows_sqlite(
                         .try_get::<Option<i64>, _>(i)
                         .ok()
                         .flatten()
+                        .or_else(|| {
+                            row.try_get::<Option<i32>, _>(i)
+                                .ok()
+                                .flatten()
+                                .map(i64::from)
+                        })
                         .map(|n| Value::Number(n.into()))
                         .unwrap_or(Value::Null),
                     SqlColumnType::Blob => row
@@ -783,6 +792,12 @@ fn convert_rows_postgres(
                         .try_get::<Option<i64>, _>(i)
                         .ok()
                         .flatten()
+                        .or_else(|| {
+                            row.try_get::<Option<i32>, _>(i)
+                                .ok()
+                                .flatten()
+                                .map(i64::from)
+                        })
                         .map(|n| Value::Number(n.into()))
                         .unwrap_or(Value::Null),
                     SqlColumnType::Blob => row

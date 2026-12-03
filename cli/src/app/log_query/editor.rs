@@ -170,7 +170,9 @@ impl EditorBuffer {
         let token_start = head
             .char_indices()
             .rev()
-            .take_while(|(_, c)| c.is_alphanumeric() || *c == '_' || *c == '-')
+            .take_while(|(_, c)| {
+                c.is_alphanumeric() || *c == '_' || *c == '-' || *c == '!' || *c == '$'
+            })
             .last()
             .map(|(i, _)| i)
             .unwrap_or(byte_idx);

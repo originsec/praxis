@@ -3504,7 +3504,7 @@ dependencies = [
 
 [[package]]
 name = "praxis_cli"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -3531,7 +3531,7 @@ dependencies = [
 
 [[package]]
 name = "praxis_common"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -3558,7 +3558,7 @@ dependencies = [
 
 [[package]]
 name = "praxis_node"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -3626,7 +3626,7 @@ dependencies = [
 
 [[package]]
 name = "praxis_service"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
