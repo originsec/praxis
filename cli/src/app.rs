@@ -1,6 +1,7 @@
 mod agent_scripts;
 mod chain_form;
 mod connector_author;
+mod exposure;
 mod forms;
 pub mod help;
 mod input;
@@ -18,6 +19,7 @@ pub use self::chain_form::{
     collect_session_groups, element_issues, input_port_count, output_port_count,
 };
 pub use self::connector_author::*;
+pub use self::exposure::{ExposureOverlay, ExposureTab};
 pub use self::forms::*;
 pub use self::intercept::InterceptState;
 pub use self::log_query::LogQueryState;
@@ -58,6 +60,7 @@ pub(crate) enum KeyCapture {
     Terminal,
     Recon,
     Confirm,
+    Exposure,
     RunOptions,
     NewOp,
     Chain,
@@ -158,6 +161,7 @@ pub struct NodesState {
     pub detail_focus: bool,
     pub agent_selected: usize,
     pub recon: Option<ReconOverlay>,
+    pub exposure: Option<ExposureOverlay>,
 }
 
 pub struct ReconOverlay {
@@ -357,6 +361,7 @@ impl Default for NodesState {
             detail_focus: false,
             agent_selected: 0,
             recon: None,
+            exposure: None,
         }
     }
 }
@@ -961,6 +966,10 @@ impl App {
                 }
                 self.active_window == Window::Intercept
             }
+            AppEvent::ExposureReport { seq, result } => {
+                self.apply_exposure_report(seq, result);
+                self.active_window == Window::Nodes
+            }
             AppEvent::ReconGetResponse {
                 node_id,
                 agent_short_name,
@@ -1233,6 +1242,8 @@ impl App {
             KeyCapture::Recon
         } else if self.confirm.is_some() {
             KeyCapture::Confirm
+        } else if self.nodes.exposure.is_some() && self.active_window == Window::Nodes {
+            KeyCapture::Exposure
         } else if self.run_options.is_some() {
             KeyCapture::RunOptions
         } else if self.new_op_form.is_some() {
@@ -1295,6 +1306,7 @@ impl App {
             }
             KeyCapture::Recon => self.handle_recon_key(key).await,
             KeyCapture::Confirm => self.handle_confirm_key(key).await,
+            KeyCapture::Exposure => self.handle_exposure_key(key).await,
             KeyCapture::RunOptions => self.handle_run_options_key(key).await,
             KeyCapture::NewOp => self.handle_new_op_form_key(key).await,
             KeyCapture::Chain => self.handle_chain_form_key(key).await,
@@ -2262,6 +2274,11 @@ impl App {
                         self.operations.detail_scroll =
                             self.operations.detail_scroll.saturating_sub(3);
                     }
+                    Window::Nodes if self.nodes.exposure.is_some() => {
+                        if let Some(overlay) = self.nodes.exposure.as_mut() {
+                            overlay.scroll_wheel(-3);
+                        }
+                    }
                     Window::Nodes if self.nodes.recon.is_some() => {
                         if let Some(recon) = self.nodes.recon.as_mut() {
                             if recon.right_pane_focused {
@@ -2346,6 +2363,11 @@ impl App {
                         let max = self.operations.exec_detail_max_scroll.get();
                         self.operations.detail_scroll =
                             self.operations.detail_scroll.saturating_add(3).min(max);
+                    }
+                    Window::Nodes if self.nodes.exposure.is_some() => {
+                        if let Some(overlay) = self.nodes.exposure.as_mut() {
+                            overlay.scroll_wheel(3);
+                        }
                     }
                     Window::Nodes if self.nodes.recon.is_some() => {
                         if let Some(recon) = self.nodes.recon.as_mut() {
