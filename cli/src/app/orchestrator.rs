@@ -122,9 +122,13 @@ pub struct OrchestratorState {
     pub pending_prompt: Option<String>,
     //
     // Conversation history to seed the next orchestrator session
-    // (populated when resuming from a local .praxis/sessions file).
+    // (populated when resuming from a local or server-side session).
     //
     pub pending_history: Option<Vec<(String, String)>>,
+    //
+    // Server-side session ID to resume via `_meta.resumeSessionId`.
+    //
+    pub pending_resume_session_id: Option<String>,
     //
     // Snapshot of stored messages to render immediately on resume,
     // before the server confirms the new session.
@@ -216,6 +220,7 @@ impl Default for OrchestratorState {
             saved_input: String::new(),
             pending_prompt: None,
             pending_history: None,
+            pending_resume_session_id: None,
             pending_seed_messages: None,
             stored: None,
             configured_model: String::new(),
@@ -282,6 +287,11 @@ impl App {
             self.orchestrator.engagement = engagement;
         }
         self.orchestrator.pending_history = Some(history);
+        self.orchestrator.pending_resume_session_id = if stored.session_id.is_empty() {
+            None
+        } else {
+            Some(stored.session_id.clone())
+        };
         self.orchestrator.stored = Some(stored);
     }
 
@@ -345,6 +355,7 @@ impl App {
         self.orchestrator.sessions.clear();
         self.orchestrator.active_session_index = None;
         self.orchestrator.pending_history = None;
+        self.orchestrator.pending_resume_session_id = None;
         self.orchestrator.pending_seed_messages = None;
         self.orchestrator.pending_prompt = None;
 
@@ -362,11 +373,12 @@ impl App {
         }
 
         let history = self.orchestrator.pending_history.take().unwrap_or_default();
+        let resume_session_id = self.orchestrator.pending_resume_session_id.take();
         self.orchestrator.create_in_flight = true;
         let engagement = self.orchestrator.engagement.clone();
         if let Err(e) = self
             .acp
-            .create_session(".", None, &engagement, history)
+            .create_session(".", None, &engagement, history, resume_session_id.as_deref())
             .await
         {
             self.orchestrator.create_in_flight = false;

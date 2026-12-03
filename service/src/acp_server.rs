@@ -419,6 +419,11 @@ impl AcpServer {
             .get("modelRef")
             .and_then(|v| v.as_str())
             .map(String::from);
+        let resume_session_id = meta_val
+            .get("resumeSessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
 
         //
         // Engagement scoping the orchestrator's persistent memory.
@@ -431,12 +436,12 @@ impl AcpServer {
         );
 
         //
-        // Optional client-supplied conversation history for resume. The
-        // service holds no orchestrator state across sessions; callers
-        // resuming from local storage pass prior turns here so the
-        // model has context.
+        // Optional client-supplied conversation history for resume, or
+        // server-side resume via `_meta.resumeSessionId`. When a matching
+        // persisted session exists on the service, reuse its session_id and
+        // seed from the service database.
         //
-        let history: Vec<(String, String)> = meta_val
+        let client_history: Vec<(String, String)> = meta_val
             .get("history")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -449,6 +454,20 @@ impl AcpServer {
                     .collect()
             })
             .unwrap_or_default();
+
+        let (session_id, history) = if let Some(ref resume_id) = resume_session_id {
+            if let Some(db_history) = self
+                .orchestrator_manager
+                .load_session_history(resume_id)
+                .await
+            {
+                (resume_id.clone(), db_history)
+            } else {
+                (session_id, client_history)
+            }
+        } else {
+            (session_id, client_history)
+        };
 
         //
         // Resolve the model definition for the response _meta.

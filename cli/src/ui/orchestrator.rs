@@ -943,13 +943,11 @@ fn render_input(f: &mut Frame, area: Rect, state: &OrchestratorState) {
 
     let mut lines: Vec<Line> = Vec::new();
     let mut byte_cursor = 0usize;
-    let total_lines = text.split('\n').count();
 
     for (idx, line_str) in text.split('\n').enumerate() {
         let line_start = byte_cursor;
         let line_end = line_start + line_str.len();
-        let cursor_on_this = cursor_pos >= line_start
-            && (cursor_pos < line_end || (cursor_pos == line_end && idx + 1 == total_lines));
+        let cursor_on_this = cursor_pos >= line_start && cursor_pos <= line_end;
 
         let lead: Span = if idx == 0 {
             prompt.clone()

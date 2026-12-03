@@ -146,7 +146,12 @@ impl App {
                 if let Some(session) = self.nodes.active_session_mut() {
                     if !session.is_waiting && session.session_id.is_some() {
                         let click_offset = mouse.column.saturating_sub(text_start) as usize;
-                        session.cursor_pos = click_offset.min(session.input.len());
+                        session.cursor_pos = session
+                            .input
+                            .char_indices()
+                            .nth(click_offset)
+                            .map(|(i, _)| i)
+                            .unwrap_or(session.input.len());
                     }
                 }
                 true
@@ -458,6 +463,29 @@ impl App {
                 true
             }
 
+            MouseAction::ExposureTab(tab) => {
+                if let Some(overlay) = self.nodes.exposure.as_mut() {
+                    overlay.switch_tab(tab);
+                }
+                true
+            }
+            MouseAction::ExposureRow(row) => {
+                if let Some(overlay) = self.nodes.exposure.as_mut() {
+                    overlay.select_row(row);
+                }
+                true
+            }
+            MouseAction::ExposureDetail => {
+                if let Some(overlay) = self.nodes.exposure.as_mut() {
+                    overlay.detail_focused = overlay.item_count(overlay.tab) > 0;
+                }
+                true
+            }
+            MouseAction::ExposureHint(hint) => {
+                self.dispatch_exposure_hint(hint).await;
+                true
+            }
+
             _ => false,
         }
     }
@@ -662,7 +690,7 @@ impl App {
                     Some(rel_row - 2)
                 } else if rel_row == 2 + mc {
                     Some(mc)
-                } else if rel_row >= 6 + mc && rel_row < 6 + mc + 7 {
+                } else if rel_row >= 6 + mc && rel_row < 6 + mc + 8 {
                     Some(mc + 1 + (rel_row - 6 - mc))
                 } else {
                     None
@@ -692,10 +720,8 @@ impl App {
                     Some(rel_row - 2)
                 } else if rel_row >= 9 && rel_row < 9 + sc {
                     Some(4 + rel_row - 9)
-                } else if rel_row == 10 + sc {
-                    Some(4 + sc)
-                } else if rel_row == 11 + sc {
-                    Some(4 + sc + 1)
+                } else if (10 + sc..13 + sc).contains(&rel_row) {
+                    Some(4 + sc + (rel_row - 10 - sc))
                 } else {
                     None
                 }
@@ -720,6 +746,9 @@ impl App {
                 15 => Some(6),
                 16 => Some(7),
                 17 => Some(8),
+                25 => Some(9),
+                26 => Some(10),
+                27 => Some(11),
                 _ => None,
             },
             SettingsTab::About => {
@@ -782,24 +811,28 @@ impl App {
                 }
             }
             1 => {
+                let switched = form.focused_field != 1;
                 form.focused_field = 1;
-                if !form.editing_text {
+                if !form.editing_text || switched {
                     form.editing_text = true;
-                    form.cursor_pos = form.api_key.len();
+                    form.cursor_pos = form.api_key.chars().count();
                 }
             }
             2 if show_base_url => {
+                let switched = form.focused_field != 2;
                 form.focused_field = 2;
-                if !form.editing_text {
+                if !form.editing_text || switched {
                     form.editing_text = true;
-                    form.cursor_pos = form.base_url.len();
+                    form.cursor_pos = form.base_url.chars().count();
                 }
             }
             r if r == model_row => {
-                form.focused_field = if show_base_url { 3 } else { 2 };
-                if !form.editing_text {
+                let target = if show_base_url { 3 } else { 2 };
+                let switched = form.focused_field != target;
+                form.focused_field = target;
+                if !form.editing_text || switched {
                     form.editing_text = true;
-                    form.cursor_pos = form.model_name.len();
+                    form.cursor_pos = form.model_name.chars().count();
                 }
             }
             _ => {}

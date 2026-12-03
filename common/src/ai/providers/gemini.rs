@@ -506,6 +506,7 @@ struct GeminiResponseContent {
 
 #[derive(Debug, Deserialize)]
 struct GeminiCandidate {
+    #[serde(default)]
     content: Option<GeminiResponseContent>,
     #[serde(rename = "finishReason")]
     finish_reason: Option<String>,
@@ -707,5 +708,26 @@ mod tests {
                 {"functionCall": {"id": "abc", "name": "op_available", "args": {"x": 1}}}
             ])
         );
+    }
+
+    #[test]
+    fn test_parse_safety_blocked_and_multipart_responses() {
+        let blocked = r#"{"candidates":[{"finishReason":"SAFETY"}],"usageMetadata":{"promptTokenCount":10,"totalTokenCount":10}}"#;
+        let parsed: GeminiResponse = serde_json::from_str(blocked).unwrap();
+        assert_eq!(parsed.candidates.len(), 1);
+        assert_eq!(parsed.candidates[0].finish_reason.as_deref(), Some("SAFETY"));
+        assert!(parsed.candidates[0].content.is_none());
+
+        let multipart = r#"{"candidates":[{"content":{"parts":[{"text":"hello "},{"text":"world"}]},"finishReason":"STOP"}]}"#;
+        let parsed: GeminiResponse = serde_json::from_str(multipart).unwrap();
+        let text: String = parsed.candidates[0]
+            .content
+            .as_ref()
+            .unwrap()
+            .parts
+            .iter()
+            .filter_map(|p| p.text.as_deref())
+            .collect();
+        assert_eq!(text, "hello world");
     }
 }

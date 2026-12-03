@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::ai::Tool;
 use common::{PlanStep, PlanStepStatus};
-use rmcp::model::{CallToolRequestParams, RawContent};
+use rmcp::model::{CallToolRequestParams, ContentBlock};
 use serde_json::{Value, json};
 
 pub(super) fn get_local_tool_definitions() -> Vec<Tool> {
@@ -155,8 +155,8 @@ pub(super) async fn execute_mcp_tool(
             let text = result
                 .content
                 .iter()
-                .find_map(|c| match &c.raw {
-                    RawContent::Text(t) => Some(t.text.clone()),
+                .find_map(|c| match c {
+                    ContentBlock::Text(t) => Some(t.text.clone()),
                     _ => None,
                 })
                 .unwrap_or_else(|| "{}".to_string());

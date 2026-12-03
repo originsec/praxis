@@ -90,6 +90,20 @@ agent session read --node <prefix> --agent <name> <file>    # Read session file
 agent session grep --node <prefix> --agent <name> <file> <pattern> # Grep session file
 ```
 
+**Connector Authoring (LLM-assisted):**
+```bash
+connector generate --node <prefix> --exe <name|path> [--max-repairs N] [--print]
+connector repair --node <prefix> --script <id|prefix|name> [--error <text>] [--exe <name|path>] [--max-repairs N] [--print]
+connector validate --node <prefix> (--script <id|prefix|name> | --file <path.lua>)
+```
+
+Progress is printed to stderr while the service works; `Ctrl+C` cancels the
+workflow on the service. `generate` and `repair` save their result as a
+disabled user script and print the dry-run report (and, for `repair`, the
+diff); `--print` also prints the full script. The command exits non-zero
+when the final dry run failed. See
+[LLM-Assisted Generation and Repair](../connectors/adding-new.md#llm-assisted-generation-and-repair).
+
 **Session Management:**
 ```bash
 session create --node <prefix> --agent <name> [--yolo] [--project <path>] [--timeout <secs>]
@@ -110,6 +124,22 @@ playbook delete <name>             # Delete a playbook
 under the frontmatter `name`. See
 [Orchestrator → Playbooks](./orchestrator.md#playbooks).
 
+**Exposure Analysis** (see [Agent Exposure](./exposure.md)):
+```bash
+exposure summary [--llm] [--probe] [--json]                  # Lethal-trifecta summary for all agents
+exposure agent <node-prefix> <agent> [--llm] [--probe] [--json]  # Capabilities, classes, modifiers, paths
+exposure paths [--min-risk low|medium|high|critical] [--json]    # Trifecta paths and shared servers/hosts
+exposure export [--format dot|json] [-o <file>]              # Graphviz DOT (default) or full JSON report
+exposure rules show                                          # Print the exposure rules file
+exposure rules set <file>                                    # Replace the rules (validated first)
+exposure rules reset                                         # Restore the built-in default rules
+```
+
+`--llm` classifies capabilities no rule matched with the Semantic Parser
+LLM and `--probe` reads agent settings on online nodes for YOLO /
+auto-approve modifiers; both cache their results for later runs. `paths`,
+`export` and `agent` accept the same two flags.
+
 **Traffic Interception:**
 ```bash
 intercept status [node-prefix]                    # Show interception state
@@ -117,7 +147,24 @@ intercept enable <node-prefix> [--method proxy|vpn|hosts|tproxy]
 intercept disable <node-prefix>
 ```
 
-Enable and disable wait for the selected node to finish setup or cleanup and
+**Chain Triggers:**
+```bash
+trigger list                                      # List triggers (type, chain, config, webhook path)
+trigger create --chain <name|id-prefix> --config '<json>' \
+    [--node <id>]... [--os-filter <text>] [--agent <short-name>]... \
+    [--include-triggering-node] [--triggering-node-only]
+trigger enable <id-prefix>
+trigger disable <id-prefix>
+trigger delete <id-prefix>
+```
+
+`--config` takes the same JSON as the MCP `trigger_create` `trigger` parameter,
+for example `'{"type":"agent_change","kinds":["version_changed"]}'` or
+`'{"type":"webhook"}'` (see [Chain Triggers](./semantic-operations.md#chain-triggers)).
+`trigger create` waits for the service's reply; for a webhook trigger it prints
+the `/hooks/<id>` path and the bearer secret, which is shown only once.
+
+Intercept enable and disable wait for the selected node to finish setup or cleanup and
 return the node's error if the operation fails. Independent node commands are
 correlated separately, so concurrent callers cannot consume one another's
 responses.

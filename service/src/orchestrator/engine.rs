@@ -243,6 +243,15 @@ pub(super) async fn run_loop(
         if let Some(usage) = &response.usage {
             ctx.last_prompt_tokens
                 .store(usage.prompt_tokens as u64, Ordering::SeqCst);
+            let _ = ctx
+                .db
+                .add_orchestrator_session_usage(
+                    &ctx.session_id,
+                    usage.prompt_tokens,
+                    usage.completion_tokens,
+                    usage.total_tokens,
+                )
+                .await;
             send_usage(ctx, usage).await;
         }
 
@@ -303,11 +312,36 @@ pub(super) async fn run_loop(
             if assistant_message.joined_text().trim().is_empty() {
                 let note = empty_response_note(finish_reason.as_deref());
                 if scope.label.is_none() {
+                    let _ = ctx
+                        .db
+                        .append_orchestrator_message(
+                            &ctx.session_id,
+                            "assistant",
+                            &note,
+                            None,
+                            None,
+                            false,
+                        )
+                        .await;
                     ctx.send(session_update_text(&ctx.session_id, note.clone()))
                         .await;
                 }
                 history.push(Message::assistant(note));
             } else {
+                if scope.label.is_none() {
+                    let text = assistant_message.joined_text();
+                    let _ = ctx
+                        .db
+                        .append_orchestrator_message(
+                            &ctx.session_id,
+                            "assistant",
+                            &text,
+                            None,
+                            None,
+                            false,
+                        )
+                        .await;
+                }
                 history.push(assistant_message);
             }
             return LoopOutcome::Completed;
@@ -344,12 +378,27 @@ async fn run_tool_batch(
         Some(label) => format!("{} \u{203a} {}", label, name),
         None => name.to_string(),
     };
+    let child = label.is_some();
     for call in calls {
         common::log_info!(
             "Orchestrator queuing tool {} ({})",
             display_name(&call.name),
             common::short_id(&call.display_id)
         );
+        if !child {
+            let tool_input_str = call.args.to_string();
+            let _ = ctx
+                .db
+                .append_orchestrator_message(
+                    &ctx.session_id,
+                    "tool_call",
+                    &tool_input_str,
+                    Some(&call.name),
+                    Some(&call.display_id),
+                    false,
+                )
+                .await;
+        }
         ctx.send(session_update_tool_call(
             &ctx.session_id,
             &call.display_id,
@@ -358,7 +407,6 @@ async fn run_tool_batch(
         ))
         .await;
     }
-    let child = label.is_some();
 
     let batch = execute_tool_calls_concurrent(
         calls
@@ -384,6 +432,19 @@ async fn run_tool_batch(
         );
         if name == "report_plan" && !child {
             send_plan(ctx, &result).await;
+        }
+        if !child {
+            let _ = ctx
+                .db
+                .append_orchestrator_message(
+                    &ctx.session_id,
+                    "tool_result",
+                    &result,
+                    Some(&name),
+                    Some(&display_id),
+                    is_error,
+                )
+                .await;
         }
         ctx.send(session_update_tool_result(
             &ctx.session_id,

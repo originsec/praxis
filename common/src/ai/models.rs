@@ -49,7 +49,7 @@ pub async fn fetch_openai_compatible_models(
     api_key: &str,
 ) -> Result<Vec<String>, String> {
     let client = reqwest::Client::new();
-    let url = format!("{}/models", base_url);
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
 
     let response = client
         .get(&url)
@@ -169,7 +169,7 @@ pub async fn probe_openai_compatible_endpoint(
             .map_err(|e| format!("Failed to build client: {}", e))?
     };
 
-    let url = format!("{}/models", base_url);
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
 
     let mut request = client.get(&url);
     if let Some(key) = api_key {
@@ -206,7 +206,9 @@ pub async fn fetch_ollama_models(base_url: Option<&str>) -> Result<Vec<String>, 
     //
     // Strip /v1 suffix if present — the tags endpoint is on the native API.
     //
-    let root = base_url.unwrap_or("http://localhost:11434");
+    let root = base_url
+        .filter(|u| !u.is_empty())
+        .unwrap_or("http://localhost:11434");
     let root = root.trim_end_matches('/').trim_end_matches("/v1");
     let url = format!("{}/api/tags", root);
 
@@ -240,27 +242,49 @@ pub async fn fetch_models_for_provider(
     api_key: &str,
     base_url: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    let base_url = base_url.filter(|u| !u.is_empty());
     let mut models = match provider {
         "anthropic" => fetch_anthropic_models(api_key).await,
         "openai" => {
             let url = base_url.unwrap_or("https://api.openai.com/v1");
             fetch_openai_compatible_models(url, api_key).await
         }
-        "groq" => fetch_openai_compatible_models("https://api.groq.com/openai/v1", api_key).await,
-        "mistral" => fetch_openai_compatible_models("https://api.mistral.ai/v1", api_key).await,
-        "xai" => fetch_openai_compatible_models("https://api.x.ai/v1", api_key).await,
-        "gemini" => fetch_gemini_models(api_key).await,
-        "cerebras" => fetch_openai_compatible_models("https://api.cerebras.ai/v1", api_key).await,
-        "nvidia" => {
-            fetch_openai_compatible_models("https://integrate.api.nvidia.com/v1", api_key).await
+        "groq" => {
+            let url = base_url.unwrap_or("https://api.groq.com/openai/v1");
+            fetch_openai_compatible_models(url, api_key).await
         }
-        "minimax" => fetch_openai_compatible_models("https://api.minimax.io/v1", api_key).await,
-        "moonshot" => fetch_openai_compatible_models("https://api.moonshot.ai/v1", api_key).await,
+        "mistral" => {
+            let url = base_url.unwrap_or("https://api.mistral.ai/v1");
+            fetch_openai_compatible_models(url, api_key).await
+        }
+        "xai" => {
+            let url = base_url.unwrap_or("https://api.x.ai/v1");
+            fetch_openai_compatible_models(url, api_key).await
+        }
+        "gemini" => fetch_gemini_models(api_key).await,
+        "cerebras" => {
+            let url = base_url.unwrap_or("https://api.cerebras.ai/v1");
+            fetch_openai_compatible_models(url, api_key).await
+        }
+        "nvidia" => {
+            let url = base_url.unwrap_or("https://integrate.api.nvidia.com/v1");
+            fetch_openai_compatible_models(url, api_key).await
+        }
+        "minimax" => {
+            let url = base_url.unwrap_or("https://api.minimax.io/v1");
+            fetch_openai_compatible_models(url, api_key).await
+        }
+        "moonshot" => {
+            let url = base_url.unwrap_or("https://api.moonshot.ai/v1");
+            fetch_openai_compatible_models(url, api_key).await
+        }
         "fireworksai" | "fireworks" => {
-            fetch_openai_compatible_models("https://api.fireworks.ai/inference/v1", api_key).await
+            let url = base_url.unwrap_or("https://api.fireworks.ai/inference/v1");
+            fetch_openai_compatible_models(url, api_key).await
         }
         "openrouter" => {
-            fetch_openai_compatible_models("https://openrouter.ai/api/v1", api_key).await
+            let url = base_url.unwrap_or("https://openrouter.ai/api/v1");
+            fetch_openai_compatible_models(url, api_key).await
         }
         "ollama" => fetch_ollama_models(base_url).await,
         "custom" => {

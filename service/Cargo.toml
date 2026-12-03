@@ -33,7 +33,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-r
 regex = "1"
 dirs = "6.0"
 hostname = "0.4"
-rmcp = { version = "1", features = ["server", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest", "schemars"] }
+rmcp = { version = "3.5", features = ["server", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest", "schemars"] }
 async-trait = "0.1"
 async-stream = "0.3"
 axum = { version = "0.8", features = ["json"] }
@@ -41,6 +41,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 base64 = "0.22"
 nom = "8"
 similar = "3"
+sha2 = "0.11"
+glob = "0.3"
 tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
 reqwest = { version = "0.13", default-features = false }
 rcgen = "0.14"

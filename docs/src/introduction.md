@@ -24,13 +24,14 @@ This matters for:
 |---------|-------------|
 | **Agent Discovery** | Fingerprint and detect computer-use agents on endpoints |
 | **Reconnaissance** | Enumerate tools (MCP servers, skills), configurations, and session histories |
+| **Agent Exposure** | Lethal-trifecta classification of agent capabilities, attack paths, and a cross-node exposure graph |
 | **Config Visibility** | View and edit agent configuration files directly |
 | **Traffic Interception** | MITM proxy for agent-to-LLM traffic |
 | **Agent Dialog** | Create interactive sessions with agents |
 | **Orchestrator** | Free-form multi-tool AI operator across the Praxis network |
 | **Help Assistant** | In-TUI documentation chat (`Ctrl+H`) grounded in the shipped docs |
 | **Semantic Operations** | Define and chain natural language tasks for multi-step automation |
-| **Chain Automation** | Trigger chains automatically on schedules, intercept matches, or new node events |
+| **Chain Automation** | Trigger chains automatically on schedules, intercept matches, new nodes, recon/agent/session changes, or webhooks |
 | **Terminal Access** | PTY terminal on remote nodes |
 
 ## The Components

@@ -118,12 +118,13 @@ The schema is created automatically. Key tables:
 |-------|---------|
 | `operations` | Semantic operation executions |
 | `operation_definitions` | Stored operation templates |
-| `intercepted_traffic` | Captured HTTP traffic |
+| `intercepted_traffic` | Captured HTTP traffic (plus `mcp_*` classification columns for MCP exchanges) |
 | `intercept_rules` | Traffic matching rules |
 | `traffic_matches` | Rule match results |
 | `operation_chains` | Chain workflow definitions |
 | `chain_executions` | Chain execution history |
 | `recon_results` | Agent reconnaissance data |
+| `exposure_cache` | Cached exposure-analysis LLM verdicts and probed agent modifiers |
 | `event_log` | Centralized logging |
 | `service_config` | Key-value configuration |
 | `lua_agent_scripts` | Lua agent connector scripts |

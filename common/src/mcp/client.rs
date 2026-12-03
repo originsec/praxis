@@ -2,6 +2,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::connector_author::{ConnectorAuthorOutcome, ConnectorAuthorRequest};
 use crate::{
     ChainDefinitionFull, ChainDefinitionInfo, ChainDefinitionInput, ChainExecutionUpdate,
     ChainTriggerInfo, InterceptedTrafficEntry, OperationDefinitionInfo, PlaybookInfo, ReconResult,
@@ -168,4 +169,22 @@ pub trait McpClient: Send + Sync {
 
     /// Delete a playbook by name. Returns whether it existed.
     async fn delete_playbook(&self, name: &str) -> Result<bool>;
+
+    /// Compute the agent exposure (lethal-trifecta) report from stored recon.
+    async fn get_exposure_report(
+        &self,
+        options: crate::exposure::ExposureOptions,
+    ) -> Result<crate::exposure::ExposureReport>;
+
+    //
+    // Run an LLM-assisted connector authoring workflow (generate / repair /
+    // validate) on the service and wait for its outcome. Cancelling `cancel`
+    // aborts the workflow on the service as well.
+    //
+
+    async fn connector_author(
+        &self,
+        request: ConnectorAuthorRequest,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<ConnectorAuthorOutcome>;
 }

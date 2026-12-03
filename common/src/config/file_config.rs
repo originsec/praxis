@@ -73,9 +73,10 @@ impl FileConfig {
 
             if let Some((key, value)) = line.split_once('=') {
                 //
-                // Unescape newlines and backslashes.
+                // Single-pass unescape so literal `\n` (saved as `\\n`) does
+                // not turn into a backslash followed by a newline.
                 //
-                let unescaped_value = value.trim().replace("\\n", "\n").replace("\\\\", "\\");
+                let unescaped_value = unescape_config_value(value.trim());
                 config.insert(key.trim().to_string(), unescaped_value);
             }
         }
@@ -246,6 +247,27 @@ pub fn load_from_paths(paths: Vec<PathBuf>) -> io::Result<FileConfig> {
     Ok(config)
 }
 
+fn unescape_config_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +375,7 @@ mod tests {
             config.set("prompt", "Line 1\nLine 2\nLine 3");
             config.set("normal", "single line");
             config.set("with_backslash", "path\\to\\file");
+            config.set("with_literal_newline", "C:\\new_folder");
             config.save().unwrap();
         }
 
@@ -370,6 +393,10 @@ mod tests {
             assert_eq!(
                 config.get("with_backslash"),
                 Some(&"path\\to\\file".to_string())
+            );
+            assert_eq!(
+                config.get("with_literal_newline"),
+                Some(&"C:\\new_folder".to_string())
             );
         }
 

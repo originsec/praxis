@@ -37,7 +37,7 @@ impl App {
                 .unwrap_or_else(|| common::playbook::playbook_template("new-playbook")),
         };
 
-        let edited = match self.run_external_editor(&initial, ".md") {
+        let edited = match self.edit_playbook_temp_file(&initial, ".md") {
             Ok(text) => text,
             Err(e) => {
                 self.set_settings_status(e);
@@ -107,7 +107,7 @@ impl App {
     // Suspend the TUI, edit `initial` in $VISUAL/$EDITOR via a temp file and
     // return the saved text.
     //
-    fn run_external_editor(&mut self, initial: &str, suffix: &str) -> Result<String, String> {
+    fn edit_playbook_temp_file(&mut self, initial: &str, suffix: &str) -> Result<String, String> {
         use std::io::Write;
 
         let editor = std::env::var("VISUAL")
@@ -130,38 +130,7 @@ impl App {
             .map_err(|e| format!("Failed to write temp file: {}", e))?;
         let path = tmp.path().to_path_buf();
 
-        self.terminal_paused
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        crossterm::terminal::disable_raw_mode().ok();
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableMouseCapture,
-            crossterm::terminal::LeaveAlternateScreen,
-        )
-        .ok();
-
-        let status = std::process::Command::new(&editor).arg(&path).status();
-
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::EnterAlternateScreen,
-            crossterm::event::EnableMouseCapture,
-            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-        )
-        .ok();
-        crossterm::terminal::enable_raw_mode().ok();
-        self.terminal_paused
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.terminal_resume.notify_one();
-
-        //
-        // Drop keypresses buffered while the editor ran (e.g. the Enter
-        // from :wq) so they are not replayed into the TUI.
-        //
-        while crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
-            let _ = crossterm::event::read();
-        }
-        self.needs_full_redraw = true;
+        let status = self.run_external_editor(&editor, &path);
 
         match status {
             Ok(s) if s.success() => {

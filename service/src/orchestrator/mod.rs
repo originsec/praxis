@@ -113,6 +113,17 @@ impl OrchestratorManager {
         }
     }
 
+    pub async fn load_session_history(&self, session_id: &str) -> Option<Vec<(String, String)>> {
+        match self.db.get_orchestrator_session(session_id).await {
+            Ok(Some(_)) => self
+                .db
+                .get_orchestrator_conversation_history(session_id)
+                .await
+                .ok(),
+            _ => None,
+        }
+    }
+
     //
     // A JSON-RPC response from a client. Returns true when it answered one
     // of our session/request_permission requests.
@@ -353,6 +364,24 @@ impl OrchestratorManager {
             history.len()
         );
 
+        if let Err(e) = self
+            .db
+            .upsert_orchestrator_session(
+                &session_id_owned,
+                client_id,
+                Some(&model_def.provider),
+                Some(&model),
+                "active",
+            )
+            .await
+        {
+            common::log_warn!(
+                "Failed to persist orchestrator session {}: {}",
+                common::short_id(&session_id_owned),
+                e
+            );
+        }
+
         //
         // MCP ensure succeeded — now replace any prior session for this
         // client (one session per client). Done after ensure so a failed
@@ -431,6 +460,10 @@ impl OrchestratorManager {
                 );
 
                 conversation_history.push(Message::user(&prompt));
+                let _ = ctx
+                    .db
+                    .append_orchestrator_message(&ctx.session_id, "user", &prompt, None, None, false)
+                    .await;
                 ctx.send(session_update_user_text(&ctx.session_id, &prompt))
                     .await;
 
@@ -559,6 +592,11 @@ impl OrchestratorManager {
         {
             s.stop();
         }
+        drop(sessions);
+        let _ = self
+            .db
+            .set_orchestrator_session_status(session_id, "closed")
+            .await;
     }
 
     //

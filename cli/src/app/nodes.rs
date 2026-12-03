@@ -202,6 +202,14 @@ impl App {
             return;
         }
 
+        //
+        // `x` opens the cross-node exposure overlay from either pane.
+        //
+        if key.code == KeyCode::Char('x') && !key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_exposure();
+            return;
+        }
+
         if self.nodes.detail_focus {
             match key.code {
                 KeyCode::Esc | KeyCode::Left => {
@@ -636,12 +644,14 @@ impl App {
             //
             // Validation failed — show form again so user can fix it.
             //
+            let token_val = token.clone().unwrap_or_default();
+            let token_cursor = form.token_cursor.min(token_val.len());
             self.add_remote_node_form = Some(AddRemoteNodeForm {
                 kind_idx: form.kind_idx,
                 url,
-                url_cursor: form.url_cursor,
-                token: token.clone().unwrap_or_default(),
-                token_cursor: form.token_cursor,
+                url_cursor: 0,
+                token: token_val,
+                token_cursor,
                 focused_field: AddRemoteNodeForm::URL_FIELD,
                 editing_text: true,
             });
