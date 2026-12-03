@@ -317,6 +317,11 @@ async fn run_main_loop() -> Result<()> {
     }
 
     //
+    // Install or refresh the built-in orchestrator playbooks.
+    //
+    orchestrator::seed_builtin_playbooks(&database).await;
+
+    //
     // Seed the intercept-targets virtual file on first boot. The file is
     // a TOML document stored in service_config; existing customizations
     // are left untouched.

@@ -96,6 +96,12 @@ enum Commands {
         command: commands::session::SessionCommand,
     },
 
+    /// Orchestrator playbook commands (Agent Skills SKILL.md documents)
+    Playbook {
+        #[command(subcommand)]
+        command: commands::playbook::PlaybookCommand,
+    },
+
     /// Agent exposure analysis (lethal trifecta, attack paths, graph export)
     Exposure {
         #[command(subcommand)]
@@ -128,6 +134,7 @@ impl Commands {
             Commands::Connector { command } => commands::connector::execute(client, command).await,
             Commands::Intercept { command } => commands::intercept::execute(client, command).await,
             Commands::Session { command } => commands::session::execute(client, command).await,
+            Commands::Playbook { command } => commands::playbook::execute(client, command).await,
             Commands::Exposure { command } => commands::exposure::execute(client, command).await,
             Commands::Trigger { command } => commands::trigger::execute(client, command).await,
             Commands::SetRabbitmqUrl { .. } | Commands::Config => {
@@ -284,6 +291,7 @@ fn detail_to_stored_session(
         provider: detail.summary.provider,
         model: detail.summary.model,
         messages,
+        engagement: None,
     }
 }
 
