@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::utils::LockExt;
-use common::{ReconResult, SessionContext};
+use common::{ReconResult, ReconSessions, SessionContext};
 
 static COMMAND_HANDLES: Lazy<std::sync::Mutex<HashMap<String, Arc<AtomicU32>>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
@@ -31,7 +31,7 @@ pub fn clear_reset() {
     RESET_FLAG.store(false, Ordering::SeqCst);
 }
 
-fn is_reset() -> bool {
+pub(super) fn is_reset() -> bool {
     RESET_FLAG.load(Ordering::SeqCst)
 }
 
@@ -114,7 +114,7 @@ pub fn create_vm(script: &str) -> Result<Lua> {
 // then evaluates source) and make_session_vm (which then evaluates bytecode).
 //
 
-fn init_vm_shell() -> Result<Lua> {
+pub(super) fn init_vm_shell() -> Result<Lua> {
     let lua = Lua::new();
 
     //
@@ -140,7 +140,7 @@ fn init_vm_shell() -> Result<Lua> {
     Ok(lua)
 }
 
-fn set_connector(lua: &Lua, value: Value) -> Result<()> {
+pub(super) fn set_connector(lua: &Lua, value: Value) -> Result<()> {
     match value {
         Value::Table(t) => {
             lua.globals().set("_connector", t).map_err(lua_error)?;
@@ -189,6 +189,7 @@ pub struct LuaManifest {
     pub has_recon: bool,
     pub has_fingerprint: bool,
     pub has_read_session_content: bool,
+    pub has_probe_sessions: bool,
 }
 
 pub fn vm_parse_manifest(lua: &Lua) -> Result<LuaManifest> {
@@ -208,6 +209,7 @@ pub fn vm_parse_manifest(lua: &Lua) -> Result<LuaManifest> {
     let has_read_session_content = table
         .contains_key("read_session_content")
         .map_err(lua_error)?;
+    let has_probe_sessions = table.contains_key("probe_sessions").map_err(lua_error)?;
 
     Ok(LuaManifest {
         name,
@@ -215,6 +217,7 @@ pub fn vm_parse_manifest(lua: &Lua) -> Result<LuaManifest> {
         has_recon,
         has_fingerprint,
         has_read_session_content,
+        has_probe_sessions,
     })
 }
 
@@ -249,8 +252,28 @@ pub fn vm_recon(lua: &Lua, is_semantic: bool, process_path: Option<&str>) -> Res
         }))
         .map_err(lua_error)?;
     let value: Value = func.call(ctx).map_err(lua_error)?;
-    let recon: ReconResult = lua.from_value(value).map_err(lua_error)?;
+    let mut recon: ReconResult = lua.from_value(value).map_err(lua_error)?;
+    recon.redact_secrets();
     Ok(recon)
+}
+
+//
+// Cheap session enumeration used by the session-activity probe. Connectors
+// opt in by exporting `probe_sessions`, which returns the ReconSessions
+// shape ({ items = { ... } }).
+//
+pub fn vm_probe_sessions(lua: &Lua, process_path: Option<&str>) -> Result<ReconSessions> {
+    let table = connector_table(lua)?;
+    let func: Function = table
+        .get("probe_sessions")
+        .map_err(lua_error)
+        .map_err(|_| anyhow!("Lua connector missing function 'probe_sessions'"))?;
+    let ctx = lua
+        .to_value(&json!({ "process_path": process_path }))
+        .map_err(lua_error)?;
+    let value: Value = func.call(ctx).map_err(lua_error)?;
+    let sessions: ReconSessions = lua.from_value(value).map_err(lua_error)?;
+    Ok(sessions)
 }
 
 pub fn vm_create_session(
@@ -439,6 +462,36 @@ fn install_shared_api(lua: &Lua) -> Result<()> {
             "path_is_dir",
             lua.create_function(|_, path: String| Ok(Path::new(&path).is_dir()))
                 .map_err(lua_error)?,
+        )
+        .map_err(lua_error)?;
+
+    praxis
+        .set(
+            "path_stat",
+            lua.create_function(|lua, path: String| {
+                let Ok(md) = std::fs::metadata(&path) else {
+                    return Ok(Value::Nil);
+                };
+                let modified = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64);
+                #[cfg(unix)]
+                let mode = {
+                    use std::os::unix::fs::PermissionsExt;
+                    Some(format!("{:o}", md.permissions().mode() & 0o777))
+                };
+                #[cfg(not(unix))]
+                let mode: Option<String> = None;
+                lua.to_value(&json!({
+                    "is_dir": md.is_dir(),
+                    "size": md.len(),
+                    "modified_unix": modified,
+                    "mode": mode,
+                }))
+            })
+            .map_err(lua_error)?,
         )
         .map_err(lua_error)?;
 
@@ -654,7 +707,7 @@ fn install_shared_api(lua: &Lua) -> Result<()> {
                         use std::io::BufRead;
                         std::io::BufReader::new(file)
                             .lines()
-                            .filter_map(|l| l.ok())
+                            .map_while(Result::ok)
                             .filter(|l| !l.trim().is_empty())
                             .count()
                     }
@@ -728,9 +781,17 @@ fn install_shared_api(lua: &Lua) -> Result<()> {
                             .collect()
                     })
                     .unwrap_or_default();
+                let env: Vec<(String, String)> = spec_json["env"]
+                    .as_object()
+                    .map(|m| {
+                        m.iter()
+                            .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let cwd = spec_json["cwd"].as_str().unwrap_or("");
 
-                let client = crate::acp::client::spawn_acp_client(program, &args, cwd)
+                let client = crate::acp::client::spawn_acp_client(program, &args, &env, cwd)
                     .map_err(|e| mlua::Error::RuntimeError(format!("ACP start failed: {}", e)))?;
 
                 let handle = uuid::Uuid::new_v4().to_string();
@@ -951,7 +1012,7 @@ fn install_shared_api(lua: &Lua) -> Result<()> {
             "hex_decode",
             lua.create_function(|_, hex_str: String| {
                 let hex_str = hex_str.trim();
-                if hex_str.len() % 2 != 0 {
+                if !hex_str.is_ascii() || hex_str.len() % 2 != 0 {
                     return Ok(None);
                 }
                 let bytes: Result<Vec<u8>, _> = (0..hex_str.len())
@@ -1192,10 +1253,24 @@ fn install_shared_libraries(lua: &Lua) -> Result<()> {
         .set("praxis.uiautomation", uiautomation_loader)
         .map_err(lua_error)?;
 
+    let chromium_src = include_str!("lib/chromium.lua");
+    let chromium_loader = lua
+        .create_function(move |lua, ()| {
+            let value: Value = lua.load(chromium_src).eval().map_err(|e| {
+                mlua::Error::RuntimeError(format!("Failed to load praxis.chromium: {}", e))
+            })?;
+            Ok(value)
+        })
+        .map_err(lua_error)?;
+
+    preload
+        .set("praxis.chromium", chromium_loader)
+        .map_err(lua_error)?;
+
     Ok(())
 }
 
-fn run_command(spec_json: &JsonValue, handle: Option<String>) -> Result<JsonValue> {
+pub(crate) fn run_command(spec_json: &JsonValue, handle: Option<String>) -> Result<JsonValue> {
     //
     // Empty Lua tables are ambiguous and mlua serializes them as JSON objects
     // rather than arrays. Normalize the args field so serde can deserialize it

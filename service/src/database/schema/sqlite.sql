@@ -72,7 +72,13 @@ CREATE TABLE IF NOT EXISTS intercepted_traffic (
     response_status INTEGER,
     response_headers TEXT,
     response_body BLOB,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    mcp_method TEXT,
+    mcp_name TEXT,
+    mcp_protocol_version TEXT,
+    mcp_session_id TEXT,
+    mcp_jsonrpc_id TEXT,
+    mcp_is_error INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_traffic_node_id ON intercepted_traffic(node_id);
 CREATE INDEX IF NOT EXISTS idx_traffic_agent ON intercepted_traffic(agent_short_name);
@@ -151,7 +157,8 @@ CREATE TABLE IF NOT EXISTS chain_triggers (
     last_fired_at TEXT,
     next_fire_at TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    webhook_secret_hash TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chain_triggers_chain_id ON chain_triggers(chain_id);
 CREATE INDEX IF NOT EXISTS idx_chain_triggers_enabled ON chain_triggers(enabled);
@@ -303,3 +310,32 @@ CREATE TABLE IF NOT EXISTS exposure_cache (
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Persistent server-side orchestrator sessions
+CREATE TABLE IF NOT EXISTS orchestrator_sessions (
+    session_id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    provider TEXT,
+    model TEXT,
+    title TEXT,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_orchestrator_sessions_updated_at ON orchestrator_sessions(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS orchestrator_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tool_name TEXT,
+    tool_call_id TEXT,
+    is_error INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES orchestrator_sessions(session_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_orchestrator_messages_session_id ON orchestrator_messages(session_id, id ASC);

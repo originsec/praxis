@@ -298,7 +298,7 @@ fn parse_sse_stream(
                 continue;
             }
 
-            let data = if let Some(d) = line.strip_prefix("data: ") {
+            let data = if let Some(d) = line.strip_prefix("data:") {
                 d.trim()
             } else {
                 continue;

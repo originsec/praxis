@@ -2,7 +2,7 @@ use anyhow::Result;
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, Content, Implementation, ServerCapabilities, ServerInfo},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
 };
 use serde_json::json;
@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use super::client::McpClient;
 use super::params::*;
 use crate::acp_ext::{EXT_PRAXIS_RECON, EXT_PRAXIS_WRITE_FILE};
+use crate::connector_author::ConnectorAuthorRequest;
 use crate::exposure::{ExposureOptions, RiskLevel};
 use crate::{AgentFileType, ReconResult};
 
@@ -65,13 +66,16 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
         }
     }
 
-    async fn get_client(&self) -> Result<(), String> {
+    async fn get_client(&self) -> Result<C, String> {
         let mut guard = self.client.lock().await;
         if guard.is_none() {
             let client = (self.client_factory)().await.map_err(|e| e.to_string())?;
             *guard = Some(client);
         }
-        Ok(())
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "No client".to_string())
     }
 }
 
@@ -81,12 +85,11 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
 
 macro_rules! acquire_client {
     ($self:expr) => {{
-        $self
+        let client = $self
             .get_client()
             .await
             .map_err(|e| rmcp::ErrorData::internal_error(e, None))?;
-        let guard = $self.client.lock().await;
-        guard
+        Some(client)
     }};
 }
 
@@ -122,7 +125,7 @@ fn mcp_err(e: impl std::fmt::Display) -> rmcp::ErrorData {
 }
 
 fn json_result(value: serde_json::Value) -> Result<CallToolResult, rmcp::ErrorData> {
-    Ok(CallToolResult::success(vec![Content::text(
+    Ok(CallToolResult::success(vec![ContentBlock::text(
         serde_json::to_string_pretty(&value).unwrap(),
     )]))
 }
@@ -350,6 +353,10 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
             "mcp_servers": recon.tools.mcp_servers.len(),
             "mcp_tools": mcp_tools_count,
             "skills": recon.tools.skills.len(),
+            "hooks": recon.tools.hooks.len(),
+            "plugins": recon.tools.plugins.len(),
+            "marketplaces": recon.tools.marketplaces.len(),
+            "credentials": recon.config.credentials.len(),
             "config_items": recon.config.items.len(),
             "sessions": recon.sessions.items.len(),
             "project_paths": recon.config.project_paths.len()
@@ -387,6 +394,10 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
             "mcp_tools": mcp_tools_count,
             "skills": recon.tools.skills.len(),
             "internal_tools": recon.tools.internal_tools.len(),
+            "hooks": recon.tools.hooks.len(),
+            "plugins": recon.tools.plugins.len(),
+            "marketplaces": recon.tools.marketplaces.len(),
+            "credentials": recon.config.credentials.len(),
             "config_items": recon.config.items.len(),
             "sessions": recon.sessions.items.len(),
             "project_paths": recon.config.project_paths.len()
@@ -394,7 +405,7 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
     }
 
     #[tool(
-        description = "List stored recon data. Section: all, sessions, tools, projects, configs (default: all)"
+        description = "List stored recon data. Section: all, sessions, tools, projects, configs, hooks, plugins (plugins + marketplaces), credentials (metadata only, never secret values), memory, instructions (default: all)"
     )]
     async fn recon_list(
         &self,
@@ -465,6 +476,33 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
 
         if let Some(projects) = &result.projects {
             response["projects"] = json!(projects);
+        }
+
+        for (key, value) in [
+            ("hooks", result.hooks.as_ref().map(|v| json!(v))),
+            ("plugins", result.plugins.as_ref().map(|v| json!(v))),
+            (
+                "marketplaces",
+                result.marketplaces.as_ref().map(|v| json!(v)),
+            ),
+            ("credentials", result.credentials.as_ref().map(|v| json!(v))),
+        ] {
+            if let Some(value) = value {
+                response[key] = value;
+            }
+        }
+
+        for (key, items) in [
+            ("memory", &result.memory),
+            ("instructions", &result.instructions),
+        ] {
+            if let Some(items) = items {
+                let items: Vec<_> = items
+                    .iter()
+                    .map(|c| json!({"path": c.path, "config_type": c.config_type}))
+                    .collect();
+                response[key] = json!(items);
+            }
         }
 
         json_result(response)
@@ -1291,7 +1329,7 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
         let trigger_values: Vec<_> = triggers
             .iter()
             .map(|trigger| {
-                json!({
+                let mut value = json!({
                     "id": trigger.id,
                     "id_short": crate::short_id(&trigger.id),
                     "chain_id": trigger.chain_id,
@@ -1301,7 +1339,11 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
                     "enabled": trigger.enabled,
                     "last_fired_at": trigger.last_fired_at.map(|value| value.to_rfc3339()),
                     "next_fire_at": trigger.next_fire_at.map(|value| value.to_rfc3339()),
-                })
+                });
+                if matches!(trigger.trigger_config, crate::TriggerConfig::Webhook) {
+                    value["webhook_path"] = json!(crate::webhook_path(&trigger.id));
+                }
+                value
             })
             .collect();
 
@@ -1312,7 +1354,7 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
     }
 
     #[tool(
-        description = "Create and immediately enable an automatic trigger for an existing chain. Supports scheduled, intercept_match, and new_node triggers. New-node triggers fire 10 seconds after node registration so agent discovery can complete. Use target.include_triggering_node=true when an event's node must be included despite an explicit node_ids filter."
+        description = "Create and immediately enable an automatic trigger for an existing chain. Supports scheduled, intercept_match, new_node, recon_change (stored recon diff: MCP servers/skills/config files added, removed or changed), agent_change (agent appeared/disappeared/version changed on a node), session_activity (new or updated agent sessions, via the node session probe) and webhook (authenticated POST to the service webhook listener) triggers. New-node triggers fire 10 seconds after node registration so agent discovery can complete. Event triggers pass a JSON summary of the event into the chain's first block. Use target.triggering_node_only=true to run only on the node that caused an event, or target.include_triggering_node=true when an event's node must be included despite an explicit node_ids filter. For webhook triggers the response contains the bearer secret exactly once -- store it, it cannot be retrieved later."
     )]
     async fn trigger_create(
         &self,
@@ -1344,6 +1386,13 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
             "enabled": trigger.enabled,
             "message": "Chain trigger created and enabled"
         });
+        if let Some(secret) = trigger.webhook_secret {
+            result["webhook_path"] = json!(crate::webhook_path(&trigger_id));
+            result["webhook_secret"] = json!(secret);
+            result["webhook_usage"] = json!(
+                "POST the JSON body to the service webhook listener at webhook_path with header 'Authorization: Bearer <webhook_secret>'. The secret is shown only once. The listener is disabled by default (Settings -> Service -> Webhook Listener)."
+            );
+        }
         if let Some(warning) = warning {
             result["warning"] = json!(warning);
         }
@@ -1517,14 +1566,98 @@ impl<C: McpClient + Clone + 'static> PraxisServer<C> {
                 )));
             }
         };
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    // ── Connector Authoring ──────────────────────────────────────────────
+
+    #[tool(
+        description = "Generate a draft Lua connector for an agent Praxis does not support yet, using the service's configured LLM. The node probes the executable (--help/--version output, config dir listing, redacted small config files); the draft is dry-run on that node (syntax, callbacks, fingerprint, static recon, sandboxed) and repaired up to max_repairs times. The result is saved as a DISABLED user script with a provenance header and is never enabled automatically: review the returned script, then enable it in Settings > Agents. Takes minutes."
+    )]
+    async fn connector_generate(
+        &self,
+        Parameters(params): Parameters<ConnectorGenerateParams>,
+        ct: tokio_util::sync::CancellationToken,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_connector_author(&params.node, ct, |node_id| {
+            ConnectorAuthorRequest::Generate {
+                node_id,
+                executable: params.executable,
+                max_repairs: params.max_repairs,
+            }
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Propose a repair for an existing Lua connector that fails on a node (fingerprint/recon errors, or recon now empty where it previously had data). Dry-runs the current script to capture the failure, probes the agent again, asks the configured LLM for a patched script, validates it, and saves it as a new DISABLED user script. Returns the proposed script and a unified diff; the original is left untouched. Takes minutes."
+    )]
+    async fn connector_repair(
+        &self,
+        Parameters(params): Parameters<ConnectorRepairParams>,
+        ct: tokio_util::sync::CancellationToken,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_connector_author(&params.node, ct, |node_id| ConnectorAuthorRequest::Repair {
+            node_id,
+            script: params.script,
+            error: params.error,
+            executable: params.executable,
+            max_repairs: params.max_repairs,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Dry-run a Lua connector on a node without enabling it: syntax check, required callbacks, fingerprint, then static (non-semantic) recon. No session is created. Disabled scripts and raw script_content run sandboxed (no writes, process control or non --version/--help commands)."
+    )]
+    async fn connector_validate(
+        &self,
+        Parameters(params): Parameters<ConnectorValidateParams>,
+        ct: tokio_util::sync::CancellationToken,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        self.run_connector_author(&params.node, ct, |node_id| {
+            ConnectorAuthorRequest::Validate {
+                node_id,
+                script: params.script,
+                script_content: params.script_content,
+            }
+        })
+        .await
+    }
+}
+
+impl<C: McpClient + Clone + 'static> PraxisServer<C> {
+    //
+    // Shared body of the connector_* tools. The client is cloned out of the
+    // lock so a multi-minute workflow does not block other tool calls.
+    //
+
+    async fn run_connector_author(
+        &self,
+        node: &str,
+        ct: tokio_util::sync::CancellationToken,
+        build: impl FnOnce(String) -> ConnectorAuthorRequest,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let client = {
+            let guard = acquire_client!(self);
+            guard
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| mcp_err("No client"))?
+        };
+        let node_id = resolve_node!(client, node);
+        let outcome = client
+            .connector_author(build(node_id), ct)
+            .await
+            .map_err(mcp_err)?;
+        json_result(serde_json::to_value(&outcome).map_err(mcp_err)?)
     }
 }
 
 #[tool_handler(router = self.tool_router)]
 impl<C: McpClient + Clone + 'static> ServerHandler for PraxisServer<C> {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, SERVER_VERSION))
             .with_instructions(
                 "Praxis C2 framework for orchestrating AI coding agents. \

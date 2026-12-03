@@ -30,6 +30,17 @@ PRAXIS_MCP_PORT=9090 docker compose up --build
 
 Then update the port under **Settings** > **Service** to match.
 
+## Protocol Versions
+
+The server is dual-era and serves both kinds of MCP client on the same `/mcp` endpoint:
+
+| Protocol version | Client behaviour | How Praxis serves it |
+|------------------|------------------|----------------------|
+| `2026-07-28` | Stateless: no handshake or session; every request carries `MCP-Protocol-Version`, `Mcp-Method` (and `Mcp-Name`), and `_meta` with the protocol version and client capabilities | Each request is served independently. `server/discover` advertises every supported version. All stateless requests share one internal service connection, so tool calls from modern clients run one at a time |
+| `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` | `initialize` handshake, then an `Mcp-Session-Id` on each request | One session (and one internal service connection) per client, as before |
+
+A request is treated as 2026-07-28 when its `MCP-Protocol-Version` header names that revision or later; anything else (including a missing header) takes the session-based path. Requests naming a version the server does not implement get `400 Bad Request` with an `UnsupportedProtocolVersionError` listing the supported versions. The built-in Orchestrator connects using the session-based handshake.
+
 ## AI Agent Integration
 
 MCP-compatible AI assistants can connect to the Praxis MCP server to control the entire C2 network. This enables AI agents to discover nodes, run recon, create sessions, execute operations, and search traffic — all through structured tool calls.
@@ -75,7 +86,18 @@ All recon tools take a `node` prefix and an `agent` short-name.
 
 - `recon_run` — Run static reconnaissance (`node`, `agent`)
 - `recon_run_semantic` — Run semantic reconnaissance, includes internal tools (`node`, `agent`)
-- `recon_list` — List stored recon data (`node`, `agent`, `section` = all/sessions/tools/projects/configs)
+- `recon_list` — List stored recon data (`node`, `agent`, `section`). Sections:
+  - `all` (default) — everything below except the `memory` / `instructions` views
+  - `sessions`, `projects`, `configs`
+  - `tools` — MCP servers, skills, internal tools
+  - `hooks` — event, matcher, hook type, command, scope, source file
+  - `plugins` — installed plugins plus configured `marketplaces`
+  - `credentials` — credential store metadata (path, kind, exists, last modified, non-secret metadata; never secret values)
+  - `memory`, `instructions` — config items whose type is a memory store or instruction/rules file (readable via `recon_config_read`)
+
+  An unknown section returns an error listing the valid values. `recon_run`
+  / `recon_run_semantic` summaries include `hooks`, `plugins`,
+  `marketplaces` and `credentials` counts.
 - `recon_config_read` — Read config file content discovered by recon (`node`, `agent`, optional `path`)
 - `recon_session_read` — Read session file content (`node`, `agent`, optional `path`)
 - `recon_config_grep` — Grep config files with regex (`node`, `agent`, `pattern`, optional `paths`)
@@ -135,7 +157,8 @@ and connects them in the given order between a manual start element and a
 termination element. The resulting chain can then be passed by name to
 `trigger_create`.
 
-`trigger_create` accepts `scheduled`, `intercept_match`, and `new_node` trigger
+`trigger_create` accepts `scheduled`, `intercept_match`, `new_node`,
+`recon_change`, `agent_change`, `session_activity` and `webhook` trigger
 configurations. For example, an Orchestrator can make an existing chain run
 whenever a node registers:
 
@@ -155,7 +178,32 @@ whenever a node registers:
 New-node triggers run after a 10-second discovery delay. Target node IDs must be
 full IDs from `node_list`; leaving `node_ids` empty targets all registered nodes.
 For event triggers, `include_triggering_node` ensures that the node which caused
-the event is included even when an explicit node list would otherwise exclude it.
+the event is included even when an explicit node list would otherwise exclude it,
+and `triggering_node_only` restricts the run to that node.
+
+The other event and external trigger types (see
+[Chain Triggers](./semantic-operations.md#chain-triggers) for semantics and the
+JSON context each passes to the chain):
+
+```json
+{ "type": "recon_change", "agent_short_names": ["claudecode"],
+  "kinds": ["mcp_server_added", "config_changed"],
+  "config_types": ["settings"], "path_glob": "**/.claude/settings.json" }
+
+{ "type": "agent_change", "agent_short_names": ["codex"], "kinds": ["version_changed"] }
+
+{ "type": "session_activity", "agent_short_names": ["claudecode"],
+  "new_sessions_only": true, "quiet_period_secs": 120 }
+
+{ "type": "webhook" }
+```
+
+Every filter field is optional; an empty list matches everything. For a
+`webhook` trigger the `trigger_create` response additionally contains
+`webhook_path` (`/hooks/<id>`), `webhook_secret` and `webhook_usage`. The secret
+is only ever returned here (the service stores its hash), so record it
+immediately. `trigger_list` includes `webhook_path` for webhook triggers but
+never the secret.
 
 `agent_short_names` matching is exact and case-sensitive against each node's
 discovered agents — a name that doesn't match anything silently resolves to
@@ -169,6 +217,20 @@ returning success. `trigger_create` returns the created trigger's full ID as
 `id` (and its short form as `id_short`), while `trigger_delete` and
 `trigger_toggle` return only after the requested trigger is deleted or updated.
 Service-side validation and database errors are returned as MCP tool errors.
+
+### Connector Authoring
+
+- `connector_generate` — Draft a Lua connector for an agent Praxis does not support yet (`node`, `executable`, optional `max_repairs`)
+- `connector_repair` — Propose a patched copy of a failing connector (`node`, `script`, optional `error`, `executable`, `max_repairs`)
+- `connector_validate` — Dry-run a saved script (`script`) or raw Lua (`script_content`) on a node
+
+All three use the model assigned to **Connector Author** (falling back to the
+Orchestrator model) and run on the service, so they can take minutes; MCP
+request cancellation cancels the workflow. Generated and repaired scripts are
+saved as **disabled** user scripts and returned for review — nothing is
+enabled automatically. The tool result is the full outcome (dry-run report,
+saved script id/name, the script, and a unified `diff` for repairs). See
+[LLM-Assisted Generation and Repair](../connectors/adding-new.md#llm-assisted-generation-and-repair).
 
 ### Traffic
 

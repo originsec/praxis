@@ -51,6 +51,27 @@ table never probes nodes or calls an LLM.
 | class | private_data, untrusted_content or exfiltration (null when none) |
 | reason | `rule:<id>`, `llm`, or `unclassified` |
 
+### McpTrafficLogs
+
+Intercepted traffic the node classified as [Model Context Protocol](./mcp.md) JSON-RPC — a filtered view over the same rows as TrafficLogs, so `traffic_id` joins back to the full request/response. See [MCP traffic classification](./interception.md#mcp-traffic-classification) for how requests are recognised. Both the stateless 2026-07-28 revision and the older session-based revisions are covered.
+
+| Column | Description |
+|--------|-------------|
+| timestamp | When the traffic was captured |
+| traffic_id | Traffic entry ID (join key for TrafficLogs) |
+| node_id | Node that captured the traffic |
+| agent_short_name | Agent associated with this traffic |
+| direction | send (client request) or receive (server response) |
+| host | MCP server host |
+| url | Full URL of the MCP endpoint |
+| mcp_method | JSON-RPC method (`tools/call`, `initialize`, `server/discover`, ...) |
+| mcp_name | Tool or prompt name, or resource URI (`Mcp-Name` header or `params.name` / `params.uri`) |
+| protocol_version | `MCP-Protocol-Version` header, `_meta` protocol version, or the initialize version |
+| session_id | `Mcp-Session-Id` (legacy revisions only; null for 2026-07-28) |
+| jsonrpc_id | JSON-RPC request id (null for notifications) |
+| is_error | On responses: 1 when the response is a JSON-RPC error or a tool result with `isError: true`, else 0 |
+| response_status | HTTP response status code |
+
 ### NodeLogs
 
 Currently connected nodes (in-memory).
@@ -62,6 +83,25 @@ Currently connected nodes (in-memory).
 | machine_name | Machine hostname |
 | os_details | Operating system details |
 | intercept_active | Whether interception is active |
+
+### OrchestratorSessionLogs
+
+Persisted server-side orchestrator sessions stored in the service database.
+
+| Column | Description |
+|--------|-------------|
+| timestamp | Last update time |
+| session_id | Orchestrator session identifier |
+| client_id | Client identifier |
+| provider | LLM provider |
+| model | LLM model |
+| title | Session title (derived from first user prompt) |
+| status | Session status: `active` or `closed` |
+| message_count | Number of persisted messages (prompts, responses, tool calls/results) |
+| prompt_tokens | Cumulative prompt tokens used |
+| completion_tokens | Cumulative completion tokens used |
+| total_tokens | Cumulative total tokens used |
+| created_at | Creation time |
 
 ### ReconLogs
 
@@ -261,6 +301,12 @@ ExposureLogs | where class == "exfiltration" | summarize count() by capability_k
 
 // Capabilities no rule matched (candidates for rules or LLM refinement)
 ExposureLogs | where reason == "unclassified" | distinct capability_kind, server_name, capability
+
+// MCP tool calls seen on the wire, newest first
+McpTrafficLogs | where mcp_method == "tools/call" and direction == "send" | project timestamp, host, mcp_name, protocol_version
+
+// MCP responses that failed, by server and tool
+McpTrafficLogs | where is_error == true | summarize count() by host, mcp_name
 
 // Correlate traffic matches with rules
 TrafficMatchLogs | project timestamp, rule_name, url, summary | take 50

@@ -45,6 +45,16 @@ pub enum ConfirmKind {
     DeleteChain(String),   // chain_id
     DiscardChainForm,
     Info,
+    //
+    // Multi-line informational message (not an error), dismissed by any key.
+    //
+    Notice,
+}
+
+impl ConfirmKind {
+    pub fn is_dismiss_only(&self) -> bool {
+        matches!(self, ConfirmKind::Info | ConfirmKind::Notice)
+    }
 }
 
 #[derive(Clone)]
@@ -300,7 +310,7 @@ impl App {
                 }
                 self.refresh_triggers_after(Duration::from_millis(200));
             }
-            ConfirmKind::Info => {}
+            ConfirmKind::Info | ConfirmKind::Notice => {}
         }
     }
 
@@ -309,7 +319,7 @@ impl App {
             _ if self
                 .confirm
                 .as_ref()
-                .is_some_and(|c| matches!(c.action, ConfirmKind::Info)) =>
+                .is_some_and(|c| c.action.is_dismiss_only()) =>
             {
                 self.confirm = None;
             }
@@ -492,13 +502,14 @@ impl App {
             let _ = self.acp.close_session(&sid).await;
         }
         self.orchestrator.pending_history = None;
+        self.orchestrator.pending_resume_session_id = None;
         self.orchestrator.pending_seed_messages = None;
         self.orchestrator.pending_prompt = None;
         self.orchestrator.pending_model_selection = None;
         self.orchestrator.create_in_flight = true;
         if let Err(e) = self
             .acp
-            .create_session(".", Some(model_name), Vec::new())
+            .create_session(".", Some(model_name), Vec::new(), None)
             .await
         {
             self.orchestrator.create_in_flight = false;

@@ -6,6 +6,7 @@ mod agent_chat;
 mod banner;
 mod claude_bridge;
 mod config;
+mod connector_author;
 mod conversions;
 mod database;
 mod dispatch;
@@ -17,12 +18,14 @@ mod log_query;
 mod mcp;
 mod messaging;
 mod orchestrator;
+pub mod recon_diff;
 mod remote_nodes;
 mod semantic_helpers;
 mod semantic_ops;
 mod state;
 mod tools;
 pub mod trigger_engine;
+pub mod webhook;
 
 use anyhow::Result;
 pub use common::rabbitmq_url;
@@ -396,7 +399,7 @@ async fn run_main_loop() -> Result<()> {
     // Initialize Orchestrator manager, ACP server, and ACP node proxy.
     // The proxy is constructed first because several managers depend on it.
     //
-    let orchestrator_manager = Arc::new(OrchestratorManager::new());
+    let orchestrator_manager = Arc::new(OrchestratorManager::new(database.clone()));
     let acp_node_proxy = acp_node_proxy::AcpNodeProxy::new();
     let acp_server = Arc::new(acp_server::AcpServer::new(
         orchestrator_manager.clone(),
@@ -488,6 +491,7 @@ async fn run_main_loop() -> Result<()> {
     // Initialize the documentation helper manager.
     //
     let doc_helper_manager = Arc::new(crate::doc_helper::DocHelperManager::new());
+    let connector_author_manager = Arc::new(crate::connector_author::ConnectorAuthorManager::new());
     common::log_info!("Initialized documentation helper manager");
 
     //
@@ -888,7 +892,17 @@ async fn run_main_loop() -> Result<()> {
         toolkit_manager.clone(),
     ));
     trigger_engine.start_scheduler();
+    acp_node_proxy.set_trigger_engine(&trigger_engine);
     common::log_info!("Initialized trigger engine");
+
+    //
+    // Chain-trigger webhook listener (disabled by default).
+    //
+    let webhook_manager = Arc::new(webhook::WebhookServerManager::new());
+    {
+        let config = service_config.read().await;
+        webhook_manager.apply_config(&config, &trigger_engine).await;
+    }
 
     //
     // Spawn the live intercept broadcaster. Coalesces new traffic
@@ -975,6 +989,7 @@ async fn run_main_loop() -> Result<()> {
         chain_executor,
         agent_chat_manager,
         doc_helper_manager,
+        connector_author_manager,
         acp_server,
         acp_node_proxy,
         toolkit_manager,
@@ -982,6 +997,7 @@ async fn run_main_loop() -> Result<()> {
         ccrv1_manager,
         ccrv2_manager,
         trigger_engine: Some(trigger_engine.clone()),
+        webhook_manager,
         intercept_processor: intercept_processor.clone(),
         traffic_query_processor: traffic_query_processor.clone(),
         rules_snapshot,

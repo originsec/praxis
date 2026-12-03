@@ -168,16 +168,19 @@ impl DummyAgent {
             ConfigItem {
                 path: "~/.dummy/settings.json".to_string(),
                 contents: None, // Contents fetched on-demand
+                content_hash: None,
                 config_type: "settings".to_string(),
             },
             ConfigItem {
                 path: "~/.dummy/CLAUDE.md".to_string(),
                 contents: None, // Contents fetched on-demand
+                content_hash: None,
                 config_type: "instructions".to_string(),
             },
             ConfigItem {
                 path: "~/project/.dummy/local.json".to_string(),
                 contents: None, // Contents fetched on-demand
+                content_hash: None,
                 config_type: "project".to_string(),
             },
         ]
@@ -226,6 +229,7 @@ impl AgentRecon for DummyAgent {
             mcp_servers: self.get_demo_mcp_servers(),
             skills: self.get_demo_skills(),
             internal_tools: Vec::new(),
+            ..Default::default()
         };
 
         if is_semantic {
@@ -235,6 +239,7 @@ impl AgentRecon for DummyAgent {
         let config = ReconConfig {
             items: self.get_demo_config(),
             project_paths: Vec::new(),
+            ..Default::default()
         };
 
         common::log_info!(

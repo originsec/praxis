@@ -34,6 +34,7 @@ pub struct SettingsState {
     pub traffic_parser_model: String,
     pub traffic_parser_body_limit_kb: String,
     pub doc_helper_model: String,
+    pub connector_author_model: String,
     pub praxis_agent_model_ref: String,
     pub praxis_agent_thinking_effort: String,
     pub praxis_agent_enabled: bool,
@@ -59,17 +60,30 @@ pub struct SettingsState {
     pub claude_ccrv2_port: String,
 
     //
+    // Chain-trigger webhook listener settings.
+    //
+    pub webhook_enabled: bool,
+    pub webhook_bind: String,
+    pub webhook_port: String,
+
+    //
     // Model select dropdown for feature assignments.
     //
     pub dropdown_open: bool,
     pub dropdown_selected: usize,
-    pub dropdown_field: usize, // which model assignment field (1-7) the dropdown is for
+    pub dropdown_field: usize, // which model assignment field (1-8) the dropdown is for
 
     //
     // Agent scripts.
     //
     pub agent_scripts: Vec<common::LuaAgentScriptInfo>,
     pub agent_scripts_loaded: bool,
+
+    //
+    // LLM-assisted connector authoring (generate / repair / validate).
+    //
+    pub connector_form: Option<super::ConnectorAuthorForm>,
+    pub connector_view: Option<super::ConnectorAuthorView>,
 
     //
     // Intercept targets (URLs/filters pushed to nodes). The virtual file
@@ -128,6 +142,7 @@ impl Default for SettingsState {
             traffic_parser_model: String::new(),
             traffic_parser_body_limit_kb: "60".to_string(),
             doc_helper_model: String::new(),
+            connector_author_model: String::new(),
             praxis_agent_model_ref: String::new(),
             praxis_agent_thinking_effort: String::new(),
             praxis_agent_enabled: false,
@@ -143,8 +158,13 @@ impl Default for SettingsState {
             claude_ccrv1_port: "8586".to_string(),
             claude_ccrv2_enabled: false,
             claude_ccrv2_port: "8587".to_string(),
+            webhook_enabled: false,
+            webhook_bind: "127.0.0.1".to_string(),
+            webhook_port: "8588".to_string(),
             agent_scripts: Vec::new(),
             agent_scripts_loaded: false,
+            connector_form: None,
+            connector_view: None,
             intercept_targets: Vec::new(),
             intercept_targets_text: String::new(),
             intercept_targets_error: None,
@@ -169,6 +189,7 @@ impl App {
             "llm_feature_traffic_parser".to_string(),
             "llm_traffic_parser_body_limit_kb".to_string(),
             "llm_feature_doc_helper".to_string(),
+            "llm_feature_connector_author".to_string(),
             "mcp_server_enabled".to_string(),
             "mcp_server_port".to_string(),
             "application_logs_enabled".to_string(),
@@ -178,6 +199,9 @@ impl App {
             "claude_ccrv1_port".to_string(),
             "claude_ccrv2_enabled".to_string(),
             "claude_ccrv2_port".to_string(),
+            "webhook_server_enabled".to_string(),
+            "webhook_server_bind_address".to_string(),
+            "webhook_server_port".to_string(),
             "praxis_agent_settings".to_string(),
             "praxis_agent_system_prompt".to_string(),
         ];
@@ -222,6 +246,10 @@ impl App {
                     .get("llm_feature_doc_helper")
                     .cloned()
                     .unwrap_or_default();
+                s.connector_author_model = config
+                    .get("llm_feature_connector_author")
+                    .cloned()
+                    .unwrap_or_default();
                 s.mcp_enabled = config
                     .get("mcp_server_enabled")
                     .map(|v| v != "false" && v != "0" && v != "no")
@@ -258,6 +286,18 @@ impl App {
                     .get("claude_ccrv2_port")
                     .cloned()
                     .unwrap_or("8587".to_string());
+                s.webhook_enabled = config
+                    .get("webhook_server_enabled")
+                    .map(|v| v == "true" || v == "1" || v == "yes")
+                    .unwrap_or(false);
+                s.webhook_bind = config
+                    .get("webhook_server_bind_address")
+                    .cloned()
+                    .unwrap_or("127.0.0.1".to_string());
+                s.webhook_port = config
+                    .get("webhook_server_port")
+                    .cloned()
+                    .unwrap_or("8588".to_string());
 
                 s.praxis_agent_model_ref.clear();
                 s.praxis_agent_thinking_effort.clear();
@@ -361,37 +401,9 @@ impl App {
             return;
         }
 
-        let path = tmp.path().to_path_buf();
+        let path = tmp.into_temp_path();
 
-        self.terminal_paused
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        crossterm::terminal::disable_raw_mode().ok();
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableMouseCapture,
-            crossterm::terminal::LeaveAlternateScreen,
-        )
-        .ok();
-
-        let status = std::process::Command::new(&editor).arg(&path).status();
-
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::EnterAlternateScreen,
-            crossterm::event::EnableMouseCapture,
-            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-        )
-        .ok();
-        crossterm::terminal::enable_raw_mode().ok();
-        self.terminal_paused
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.terminal_resume.notify_one();
-
-        while crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
-            let _ = crossterm::event::read();
-        }
-
-        self.needs_full_redraw = true;
+        let status = self.run_external_editor(&editor, &path);
         self.settings.praxis_agent_prompt_editing = false;
 
         match status {
@@ -427,11 +439,12 @@ impl App {
                 // and max tokens.
                 // Layout: [models...] + add_model + feature assignments.
                 //
-                self.settings.model_definitions.len() + 8
+                self.settings.model_definitions.len() + 9
             }
             SettingsTab::Agents => {
-                // Praxis Agent (4 items) + scripts list + "Add new" + "Reset defaults"
-                self.settings.agent_scripts.len() + 6
+                // Praxis Agent (4 items) + scripts list + "Add new" +
+                // "Generate connector" + "Reset defaults"
+                self.settings.agent_scripts.len() + 7
             }
             SettingsTab::Intercept => {
                 //
@@ -440,7 +453,7 @@ impl App {
                 //
                 2
             }
-            SettingsTab::Service => 9, // mcp_enabled, mcp_port, logging, log_query_row_limit, prompt_timeout_secs, ccrv1_enabled, ccrv1_port, ccrv2_enabled, ccrv2_port
+            SettingsTab::Service => 12, // mcp_enabled, mcp_port, logging, log_query_row_limit, prompt_timeout_secs, ccrv1_enabled, ccrv1_port, ccrv2_enabled, ccrv2_port, webhook_enabled, webhook_bind, webhook_port
             SettingsTab::About => 0,
         }
     }
@@ -460,8 +473,8 @@ impl App {
             SettingsTab::Intercept => false,
             SettingsTab::Service => {
                 // 1 = MCP port, 3 = log query row limit, 4 = prompt timeout,
-                // 6 = CCRv1 port, 8 = CCRv2 port
-                sel == 1 || sel == 3 || sel == 4 || sel == 6 || sel == 8
+                // 6 = CCRv1 port, 8 = CCRv2 port, 10 = webhook bind, 11 = webhook port
+                matches!(sel, 1 | 3 | 4 | 6 | 8 | 10 | 11)
             }
             SettingsTab::About => false,
         }
@@ -503,6 +516,11 @@ impl App {
                 7 => {
                     self.settings.doc_helper_model = name.clone();
                     self.save_setting("llm_feature_doc_helper", &name).await;
+                }
+                8 => {
+                    self.settings.connector_author_model = name.clone();
+                    self.save_setting("llm_feature_connector_author", &name)
+                        .await;
                 }
                 _ => {}
             }
@@ -567,6 +585,8 @@ impl App {
                 4 => self.settings.prompt_timeout_secs.clone(),
                 6 => self.settings.claude_ccrv1_port.clone(),
                 8 => self.settings.claude_ccrv2_port.clone(),
+                10 => self.settings.webhook_bind.clone(),
+                11 => self.settings.webhook_port.clone(),
                 _ => String::new(),
             },
             SettingsTab::About => String::new(),
@@ -753,6 +773,27 @@ impl App {
                     self.load_agent_scripts().await;
                 }
             }
+            KeyCode::Char(c @ ('r' | 'v'))
+                if self.settings.tab == SettingsTab::Agents
+                    && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                if let Some(script) = self.selected_agent_script() {
+                    let script_id = script.id.clone();
+                    let script_name = script.name.clone();
+                    let mode = if c == 'r' {
+                        ConnectorAuthorMode::Repair {
+                            script_id,
+                            script_name,
+                        }
+                    } else {
+                        ConnectorAuthorMode::Validate {
+                            script_id,
+                            script_name,
+                        }
+                    };
+                    self.open_connector_author_form(mode);
+                }
+            }
             KeyCode::Char('d')
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && self.settings.tab == SettingsTab::Agents =>
@@ -785,7 +826,7 @@ impl App {
                         0 => {
                             self.open_model_form(None);
                         }
-                        1 | 3 | 4 | 5 | 7 => {
+                        1 | 3 | 4 | 5 | 7 | 8 => {
                             //
                             // Model assignment fields — open dropdown.
                             //
@@ -795,6 +836,7 @@ impl App {
                                 4 => &self.settings.semantic_parser_model,
                                 5 => &self.settings.traffic_parser_model,
                                 7 => &self.settings.doc_helper_model,
+                                8 => &self.settings.connector_author_model,
                                 _ => unreachable!(),
                             };
                             let pos = self
@@ -870,6 +912,9 @@ impl App {
                             self.edit_agent_script_in_editor(None).await;
                         }
                         1 => {
+                            self.open_connector_author_form(ConnectorAuthorMode::Generate);
+                        }
+                        2 => {
                             // Reset defaults.
                             self.confirm = Some(ConfirmAction {
                                 message: "Reset all agent scripts to built-in defaults?"
@@ -965,6 +1010,24 @@ impl App {
                         self.settings.editing = true;
                         self.settings.edit_buffer = self.settings.claude_ccrv2_port.clone();
                     }
+                    9 => {
+                        // Toggle webhook listener.
+                        self.settings.webhook_enabled = !self.settings.webhook_enabled;
+                        let val = if self.settings.webhook_enabled {
+                            "true"
+                        } else {
+                            "false"
+                        };
+                        self.save_setting("webhook_server_enabled", val).await;
+                    }
+                    10 => {
+                        self.settings.editing = true;
+                        self.settings.edit_buffer = self.settings.webhook_bind.clone();
+                    }
+                    11 => {
+                        self.settings.editing = true;
+                        self.settings.edit_buffer = self.settings.webhook_port.clone();
+                    }
                     _ => {}
                 }
             }
@@ -1022,6 +1085,14 @@ impl App {
                 8 => {
                     self.settings.claude_ccrv2_port = val.clone();
                     self.save_setting("claude_ccrv2_port", &val).await;
+                }
+                10 => {
+                    self.settings.webhook_bind = val.clone();
+                    self.save_setting("webhook_server_bind_address", &val).await;
+                }
+                11 => {
+                    self.settings.webhook_port = val.clone();
+                    self.save_setting("webhook_server_port", &val).await;
                 }
                 _ => {}
             },
@@ -1088,36 +1159,9 @@ impl App {
             return;
         }
 
-        let path = tmp.path().to_path_buf();
+        let path = tmp.into_temp_path();
 
-        self.terminal_paused
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        crossterm::terminal::disable_raw_mode().ok();
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableMouseCapture,
-            crossterm::terminal::LeaveAlternateScreen,
-        )
-        .ok();
-
-        let status = std::process::Command::new(&editor).arg(&path).status();
-
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::EnterAlternateScreen,
-            crossterm::event::EnableMouseCapture,
-            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-        )
-        .ok();
-        crossterm::terminal::enable_raw_mode().ok();
-        self.terminal_paused
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.terminal_resume.notify_one();
-
-        while crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
-            let _ = crossterm::event::read();
-        }
-        self.needs_full_redraw = true;
+        let status = self.run_external_editor(&editor, &path);
 
         match status {
             Ok(s) if s.success() => match std::fs::read_to_string(&path) {

@@ -117,6 +117,12 @@ struct ClientState {
     pending_chain_list: Option<oneshot::Sender<Vec<ChainDefinitionInfo>>>,
     pending_chain_execution_list: Option<oneshot::Sender<Vec<ChainExecutionUpdate>>>,
     pending_chain_trigger_list: Option<oneshot::Sender<Vec<ChainTriggerInfo>>>,
+    //
+    // Awaited trigger create/update. Completed by ChainTriggerCreated /
+    // ChainTriggerUpdated, or failed by a ChainError while it is pending.
+    //
+    pending_chain_trigger_save:
+        Option<oneshot::Sender<std::result::Result<ChainTriggerInfo, String>>>,
     lua_agent_scripts: Vec<LuaAgentScriptInfo>,
     intercept_targets_text: String,
     intercept_targets_parsed: Vec<common::InterceptTargetConfig>,
@@ -177,6 +183,22 @@ struct ClientState {
     // the event payload, so overlapping requests remain distinguishable.
     //
     doc_helper_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::event::DocHelperEvent>>,
+
+    //
+    // Connector authoring workflows in flight, keyed by request_id. The
+    // entry is removed when the (single) result arrives.
+    //
+    connector_author_subs:
+        HashMap<String, mpsc::UnboundedSender<crate::event::ConnectorAuthorEvent>>,
+
+    //
+    // Persistent server-side orchestrator sessions.
+    //
+    pending_orchestrator_session_list:
+        Option<oneshot::Sender<Vec<common::OrchestratorSessionSummary>>>,
+    pending_orchestrator_session_get:
+        Option<oneshot::Sender<Option<common::OrchestratorSessionDetail>>>,
+    pending_orchestrator_session_delete: Option<oneshot::Sender<bool>>,
 }
 
 #[derive(Clone, Debug)]
@@ -748,7 +770,17 @@ impl Client {
                     let _ = tx.send(state.chain_triggers.clone());
                 }
             }
-            ClientDirectMessage::ChainTriggerCreated { trigger } => {
+            ClientDirectMessage::ChainTriggerCreated { trigger }
+            | ClientDirectMessage::ChainTriggerUpdated { trigger } => {
+                if let Some(tx) = state.pending_chain_trigger_save.take() {
+                    let _ = tx.send(Ok(trigger.clone()));
+                }
+                //
+                // The one-time webhook secret goes only to the awaiting
+                // caller, never into the cached list.
+                //
+                let mut trigger = trigger;
+                trigger.webhook_secret = None;
                 if let Some(existing) = state.chain_triggers.iter_mut().find(|t| t.id == trigger.id)
                 {
                     *existing = trigger;
@@ -756,12 +788,9 @@ impl Client {
                     state.chain_triggers.push(trigger);
                 }
             }
-            ClientDirectMessage::ChainTriggerUpdated { trigger } => {
-                if let Some(existing) = state.chain_triggers.iter_mut().find(|t| t.id == trigger.id)
-                {
-                    *existing = trigger;
-                } else {
-                    state.chain_triggers.push(trigger);
+            ClientDirectMessage::ChainError { message } => {
+                if let Some(tx) = state.pending_chain_trigger_save.take() {
+                    let _ = tx.send(Err(message));
                 }
             }
             ClientDirectMessage::ChainTriggerDeleted { trigger_id } => {
@@ -1065,6 +1094,51 @@ impl Client {
                         request_id,
                         message,
                     });
+                }
+            }
+
+            //
+            // Connector authoring progress and outcome.
+            //
+            ClientDirectMessage::ConnectorAuthorProgress {
+                request_id,
+                message,
+            } => {
+                if let Some(tx) = state.connector_author_subs.get(&request_id) {
+                    let _ = tx.send(crate::event::ConnectorAuthorEvent::Progress {
+                        request_id,
+                        message,
+                    });
+                }
+            }
+            ClientDirectMessage::ConnectorAuthorResult {
+                request_id,
+                outcome,
+            } => {
+                if let Some(tx) = state.connector_author_subs.remove(&request_id) {
+                    let _ = tx.send(crate::event::ConnectorAuthorEvent::Finished {
+                        request_id,
+                        outcome,
+                    });
+                }
+            }
+
+            //
+            // Persistent server-side orchestrator session responses.
+            //
+            ClientDirectMessage::OrchestratorSessionListResponse { sessions } => {
+                if let Some(tx) = state.pending_orchestrator_session_list.take() {
+                    let _ = tx.send(sessions);
+                }
+            }
+            ClientDirectMessage::OrchestratorSessionGetResponse { session } => {
+                if let Some(tx) = state.pending_orchestrator_session_get.take() {
+                    let _ = tx.send(session);
+                }
+            }
+            ClientDirectMessage::OrchestratorSessionDeleteResponse { deleted, .. } => {
+                if let Some(tx) = state.pending_orchestrator_session_delete.take() {
+                    let _ = tx.send(deleted);
                 }
             }
 
@@ -1769,11 +1843,105 @@ impl Client {
         .await
     }
 
+    //
+    // Start a connector authoring workflow (generate / repair / validate).
+    // Progress lines and the final outcome arrive on the returned receiver.
+    //
+    pub async fn start_connector_author(
+        &self,
+        request: common::connector_author::ConnectorAuthorRequest,
+    ) -> Result<(
+        String,
+        mpsc::UnboundedReceiver<crate::event::ConnectorAuthorEvent>,
+    )> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.state
+            .lock()
+            .await
+            .connector_author_subs
+            .insert(request_id.clone(), tx);
+        if let Err(e) = self
+            .publish_signal(ClientSignalMessage::ConnectorAuthorStart {
+                client_id: self.client_id.clone(),
+                request_id: request_id.clone(),
+                request,
+            })
+            .await
+        {
+            self.state
+                .lock()
+                .await
+                .connector_author_subs
+                .remove(&request_id);
+            return Err(e);
+        }
+        Ok((request_id, rx))
+    }
+
+    pub async fn cancel_connector_author(&self, request_id: &str) -> Result<()> {
+        self.state
+            .lock()
+            .await
+            .connector_author_subs
+            .remove(request_id);
+        self.publish_signal(ClientSignalMessage::ConnectorAuthorCancel {
+            client_id: self.client_id.clone(),
+            request_id: request_id.to_string(),
+        })
+        .await
+    }
+
     pub async fn send_doc_helper_cancel(&self, request_id: String) -> Result<()> {
         self.publish_signal(ClientSignalMessage::DocHelperCancel {
             client_id: self.client_id.clone(),
             request_id,
         })
+        .await
+    }
+
+    pub async fn list_orchestrator_sessions(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Vec<common::OrchestratorSessionSummary>> {
+        let message = ClientSignalMessage::OrchestratorSessionList {
+            client_id: self.client_id.clone(),
+            limit,
+        };
+        self.request(
+            "orchestrator session list",
+            |s| &mut s.pending_orchestrator_session_list,
+            message,
+        )
+        .await
+    }
+
+    pub async fn get_orchestrator_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<common::OrchestratorSessionDetail>> {
+        let message = ClientSignalMessage::OrchestratorSessionGet {
+            client_id: self.client_id.clone(),
+            session_id: session_id.to_string(),
+        };
+        self.request(
+            "orchestrator session get",
+            |s| &mut s.pending_orchestrator_session_get,
+            message,
+        )
+        .await
+    }
+
+    pub async fn delete_orchestrator_session(&self, session_id: &str) -> Result<bool> {
+        let message = ClientSignalMessage::OrchestratorSessionDelete {
+            client_id: self.client_id.clone(),
+            session_id: session_id.to_string(),
+        };
+        self.request(
+            "orchestrator session delete",
+            |s| &mut s.pending_orchestrator_session_delete,
+            message,
+        )
         .await
     }
 
@@ -2004,21 +2172,6 @@ impl Client {
         self.state.lock().await.chain_triggers.clone()
     }
 
-    pub async fn create_chain_trigger(
-        &self,
-        chain_id: String,
-        trigger_config: TriggerConfig,
-        target_spec: TargetSpec,
-    ) -> Result<()> {
-        let message = ClientSignalMessage::ChainTriggerCreate {
-            client_id: self.client_id.clone(),
-            chain_id,
-            trigger_config,
-            target_spec,
-        };
-        self.publish_signal(message).await
-    }
-
     pub async fn update_chain_trigger(
         &self,
         trigger_id: String,
@@ -2034,6 +2187,54 @@ impl Client {
             target_spec,
         };
         self.publish_signal(message).await
+    }
+
+    //
+    // Create a trigger and wait for the service's reply (which carries the
+    // one-time secret for webhook triggers).
+    //
+    pub async fn create_chain_trigger_wait(
+        &self,
+        chain_id: String,
+        trigger_config: TriggerConfig,
+        target_spec: TargetSpec,
+    ) -> Result<ChainTriggerInfo> {
+        let message = ClientSignalMessage::ChainTriggerCreate {
+            client_id: self.client_id.clone(),
+            chain_id,
+            trigger_config,
+            target_spec,
+        };
+        self.request(
+            "chain trigger create",
+            |s| &mut s.pending_chain_trigger_save,
+            message,
+        )
+        .await?
+        .map_err(|e| anyhow!(e))
+    }
+
+    pub async fn update_chain_trigger_wait(
+        &self,
+        trigger_id: String,
+        enabled: Option<bool>,
+        trigger_config: Option<TriggerConfig>,
+        target_spec: Option<TargetSpec>,
+    ) -> Result<ChainTriggerInfo> {
+        let message = ClientSignalMessage::ChainTriggerUpdate {
+            client_id: self.client_id.clone(),
+            trigger_id,
+            enabled,
+            trigger_config,
+            target_spec,
+        };
+        self.request(
+            "chain trigger update",
+            |s| &mut s.pending_chain_trigger_save,
+            message,
+        )
+        .await?
+        .map_err(|e| anyhow!(e))
     }
 
     pub async fn delete_chain_trigger(&self, trigger_id: String) -> Result<()> {

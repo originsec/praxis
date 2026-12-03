@@ -80,6 +80,10 @@ pub(super) fn render_model_dropdown(f: &mut Frame, area: Rect, state: &SettingsS
 //
 
 fn scroll_field_parts(text: &str, cursor_pos: usize, max_width: usize) -> (String, String) {
+    if max_width == 0 {
+        return (String::new(), String::new());
+    }
+
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
 
@@ -87,6 +91,10 @@ fn scroll_field_parts(text: &str, cursor_pos: usize, max_width: usize) -> (Strin
         let before: String = chars[..cursor_pos.min(len)].iter().collect();
         let after: String = chars[cursor_pos.min(len)..].iter().collect();
         return (before, after);
+    }
+
+    if max_width == 1 {
+        return ("\u{2026}".to_string(), String::new());
     }
 
     //
@@ -101,21 +109,24 @@ fn scroll_field_parts(text: &str, cursor_pos: usize, max_width: usize) -> (Strin
     let start = if cpos <= visible { 0 } else { cpos - visible };
 
     let end = (start + max_width).min(len);
+    let cursor_clamped = cpos.min(end);
 
     let before: String = if start > 0 {
         let mut s = String::from("\u{2026}");
-        s.extend(&chars[start + 1..cpos.min(end)]);
+        let slice_start = (start + 1).min(cursor_clamped);
+        s.extend(&chars[slice_start..cursor_clamped]);
         s
     } else {
-        chars[..cpos.min(end)].iter().collect()
+        chars[..cursor_clamped].iter().collect()
     };
 
     let after: String = if end < len {
-        let mut s: String = chars[cpos.min(end)..end.saturating_sub(1)].iter().collect();
+        let slice_end = end.saturating_sub(1).max(cursor_clamped);
+        let mut s: String = chars[cursor_clamped..slice_end].iter().collect();
         s.push('\u{2026}');
         s
     } else {
-        chars[cpos.min(end)..end].iter().collect()
+        chars[cursor_clamped..end].iter().collect()
     };
 
     (before, after)

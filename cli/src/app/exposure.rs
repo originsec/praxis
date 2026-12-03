@@ -351,7 +351,7 @@ impl App {
             },
         };
 
-        let edited = match self.run_external_editor(&initial, "praxis_exposure_rules_", ".toml") {
+        let edited = match self.edit_exposure_in_editor(&initial, "praxis_exposure_rules_", ".toml") {
             Ok(edited) => edited,
             Err(e) => {
                 if let Some(o) = self.nodes.exposure.as_mut() {
@@ -396,7 +396,7 @@ impl App {
     // terminal hand-off as the other editor flows.
     //
 
-    fn run_external_editor(
+    fn edit_exposure_in_editor(
         &mut self,
         initial: &str,
         prefix: &str,
@@ -422,33 +422,7 @@ impl App {
             .write_all(initial.as_bytes())
             .map_err(|e| format!("Failed to write temp file: {}", e))?;
 
-        self.terminal_paused
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        crossterm::terminal::disable_raw_mode().ok();
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::DisableMouseCapture,
-            crossterm::terminal::LeaveAlternateScreen,
-        )
-        .ok();
-
-        let status = std::process::Command::new(&editor).arg(tmp.path()).status();
-
-        crossterm::execute!(
-            std::io::stdout(),
-            crossterm::terminal::EnterAlternateScreen,
-            crossterm::event::EnableMouseCapture,
-            crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-        )
-        .ok();
-        crossterm::terminal::enable_raw_mode().ok();
-        self.terminal_paused
-            .store(false, std::sync::atomic::Ordering::Relaxed);
-        self.terminal_resume.notify_one();
-        while crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
-            let _ = crossterm::event::read();
-        }
-        self.needs_full_redraw = true;
+        let status = self.run_external_editor(&editor, tmp.path());
 
         match status {
             Ok(s) if s.success() => std::fs::read_to_string(tmp.path())
