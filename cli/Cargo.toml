@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 description = "Praxis CLI - terminal interface for the Praxis C2 framework"
 
+[lib]
+name = "praxis_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "praxis_cli"
 path = "src/main.rs"

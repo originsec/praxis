@@ -127,16 +127,7 @@ pub enum AppEvent {
     AnimationTick,
 }
 
-//
-// A streamed documentation-helper response fragment, forwarded from the
-// client transport to the app event loop.
-//
-pub enum DocHelperEvent {
-    Chunk { request_id: String, delta: String },
-    FollowUp { request_id: String },
-    Complete { request_id: String },
-    Error { request_id: String, message: String },
-}
+pub use crate::client::DocHelperEvent;
 
 pub struct NodeSessionEntry {
     pub node_id: String,

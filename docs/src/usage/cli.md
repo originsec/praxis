@@ -75,6 +75,7 @@ praxis session create --node abc123 --agent codex --yolo
 **Node Management:**
 ```bash
 node list                          # List all connected nodes
+node list --json                   # Print node health inputs and discovered agents as JSON
 node select <prefix>               # Select node by ID prefix
 node reset <prefix>                # Reset a node
 ```

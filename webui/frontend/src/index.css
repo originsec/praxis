@@ -1,0 +1,286 @@
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap");
+@import "tailwindcss";
+
+/*
+ * Design tokens mirrored from the Origin frontend (light mode). Same warm
+ * paper palette, sage accent, severity ramp, Inter type, and radii so the
+ * Praxis web client reads as part of the same product.
+ */
+
+:root {
+  color-scheme: light;
+  --bg: #f9f0e5;
+  --panel: #fffbf6;
+  --panel-soft: rgba(255, 251, 246, 0.86);
+  --ink: #1b1813;
+  --muted: #5b544c;
+  --muted-soft: #57514a;
+  --eyebrow: #57514a;
+  --line: #e6dfd3;
+  --line-soft: #ece5da;
+  --line-strong: #d3cbbf;
+  --green: #586d35;
+  --green-soft: #efe7db;
+  --graph: #3d5afe;
+  --sev-critical: #9b1c1c;
+  --sev-high: #b23f0f;
+  --sev-medium: #8a5a00;
+  --sev-low: #6b645b;
+  --severity-none: #e6dfd3;
+  --gray-fill: #efe7db;
+  --control-bg: #efe7db;
+  --control-raised-bg: #fefbf6;
+  --rail-bg: #171411;
+  --rail-ink: #f1eae0;
+  --side-raise: #282420;
+  --side-ink: #f1eae0;
+  --side-ink-2: #aaa49a;
+  --red: var(--sev-high);
+  --danger: var(--sev-high);
+  --amber: var(--sev-medium);
+  --warn: var(--sev-medium);
+  --ok: var(--green);
+  --success: var(--green);
+  --info: var(--muted);
+  --surface-page: var(--bg);
+  --surface-raised: var(--panel);
+  --surface-sunken: color-mix(in srgb, #000 3.5%, var(--bg));
+  --node-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 2px 6px rgba(0, 0, 0, 0.05);
+  --node-shadow-lift: 0 8px 24px rgba(0, 0, 0, 0.14);
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --motion-fast: 150ms;
+  --motion-base: 250ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+}
+
+@theme {
+  --text-caption: 11px;
+  --text-meta: 12px;
+  --text-body: 13px;
+  --text-lead: 15px;
+  --text-title: 20px;
+  --text-display: 28px;
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-green: var(--green);
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 6px;
+  border: 2px solid var(--bg);
+}
+
+/* ---- Component helpers (token-driven) ---- */
+
+@layer components {
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--node-shadow);
+  }
+
+  .eyebrow {
+    font-size: 11px;
+    line-height: 16px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--eyebrow);
+    font-weight: 600;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--line-strong);
+    background: var(--control-raised-bg);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 500;
+    transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease);
+    white-space: nowrap;
+  }
+  .btn:hover {
+    background: var(--control-bg);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .btn-primary {
+    background: var(--green);
+    border-color: var(--green);
+    color: #fff;
+  }
+  .btn-primary:hover {
+    background: color-mix(in srgb, #000 10%, var(--green));
+  }
+  .btn-danger {
+    color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 40%, var(--line-strong));
+  }
+  .btn-danger:hover {
+    background: color-mix(in srgb, var(--danger) 8%, transparent);
+  }
+  .btn-sm {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .btn-ghost {
+    border-color: transparent;
+    background: transparent;
+  }
+  .btn-ghost:hover {
+    background: var(--control-bg);
+  }
+
+  .input,
+  .textarea,
+  .select {
+    width: 100%;
+    background: var(--control-raised-bg);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    padding: 7px 10px;
+    color: var(--ink);
+    font-size: 13px;
+    outline: none;
+    transition: border-color var(--motion-fast) var(--ease);
+  }
+  .input:focus,
+  .textarea:focus,
+  .select:focus {
+    border-color: var(--green);
+  }
+  .textarea {
+    font-family: var(--mono);
+    resize: vertical;
+    line-height: 1.5;
+  }
+
+  .label {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: 5px;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    border: 1px solid var(--line);
+    background: var(--gray-fill);
+    color: var(--muted);
+  }
+  .badge-ok {
+    color: var(--green);
+    background: var(--green-soft);
+    border-color: color-mix(in srgb, var(--green) 30%, transparent);
+  }
+  .badge-warn {
+    color: var(--amber);
+    background: color-mix(in srgb, var(--amber) 12%, transparent);
+    border-color: color-mix(in srgb, var(--amber) 30%, transparent);
+  }
+  .badge-danger {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    display: inline-block;
+    background: var(--severity-none);
+  }
+  .dot-ok { background: var(--green); }
+  .dot-warn { background: var(--amber); }
+  .dot-danger { background: var(--danger); }
+  .dot-muted { background: var(--sev-low); }
+
+  .table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .table th {
+    text-align: left;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    position: sticky;
+    top: 0;
+    background: var(--panel);
+    z-index: 1;
+  }
+  .table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line-soft);
+    vertical-align: middle;
+  }
+  .table tbody tr:hover {
+    background: var(--surface-sunken);
+  }
+  .mono {
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+}

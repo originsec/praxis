@@ -21,6 +21,7 @@
 - [Semantic Operations](./usage/semantic-operations.md)
 - [MCP Server](./usage/mcp.md)
 - [TUI](./usage/tui.md)
+- [Web inventory](./usage/web-inventory.md)
 - [CLI](./usage/cli.md)
 
 # Agent Connectors

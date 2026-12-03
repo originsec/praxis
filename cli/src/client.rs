@@ -20,6 +20,18 @@ use tokio::sync::{mpsc, Mutex, oneshot};
 
 use crate::intercept_live::{try_push_bounded, LivePushResult, INTERCEPT_LIVE_CAPACITY};
 
+//
+// A streamed documentation-helper response fragment, forwarded from the
+// client transport to a consumer (TUI app loop or web bridge).
+//
+
+pub enum DocHelperEvent {
+    Chunk { request_id: String, delta: String },
+    FollowUp { request_id: String },
+    Complete { request_id: String },
+    Error { request_id: String, message: String },
+}
+
 pub struct Client {
     channel: Channel,
     client_id: String,
@@ -161,7 +173,7 @@ struct ClientState {
     // subscriber (set by the app's event loop). Correlated by request_id in
     // the event payload, so overlapping requests remain distinguishable.
     //
-    doc_helper_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::event::DocHelperEvent>>,
+    doc_helper_tx: Option<tokio::sync::mpsc::UnboundedSender<DocHelperEvent>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1000,17 +1012,17 @@ impl Client {
             //
             ClientDirectMessage::DocHelperChunk { request_id, delta } => {
                 if let Some(ref tx) = state.doc_helper_tx {
-                    let _ = tx.send(crate::event::DocHelperEvent::Chunk { request_id, delta });
+                    let _ = tx.send(DocHelperEvent::Chunk { request_id, delta });
                 }
             }
             ClientDirectMessage::DocHelperFollowUp { request_id } => {
                 if let Some(ref tx) = state.doc_helper_tx {
-                    let _ = tx.send(crate::event::DocHelperEvent::FollowUp { request_id });
+                    let _ = tx.send(DocHelperEvent::FollowUp { request_id });
                 }
             }
             ClientDirectMessage::DocHelperComplete { request_id } => {
                 if let Some(ref tx) = state.doc_helper_tx {
-                    let _ = tx.send(crate::event::DocHelperEvent::Complete { request_id });
+                    let _ = tx.send(DocHelperEvent::Complete { request_id });
                 }
             }
             ClientDirectMessage::DocHelperError {
@@ -1018,7 +1030,7 @@ impl Client {
                 message,
             } => {
                 if let Some(ref tx) = state.doc_helper_tx {
-                    let _ = tx.send(crate::event::DocHelperEvent::Error {
+                    let _ = tx.send(DocHelperEvent::Error {
                         request_id,
                         message,
                     });
@@ -1696,7 +1708,7 @@ impl Client {
 
     pub fn subscribe_doc_helper(
         &self,
-    ) -> tokio::sync::mpsc::UnboundedReceiver<crate::event::DocHelperEvent> {
+    ) -> tokio::sync::mpsc::UnboundedReceiver<DocHelperEvent> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let state = self.state.clone();
         tokio::spawn(async move {

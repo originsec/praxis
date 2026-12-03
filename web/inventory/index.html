@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fleet inventory · Praxis</title><link rel="icon" href="/origin.svg"><link rel="stylesheet" href="/app.css"><script type="module" src="/app.js"></script></head>
+<body>
+<aside class="rail"><img src="/origin.svg" alt="Origin"><span>Praxis</span></aside>
+<main><header><div class="crumb">Praxis <span>/</span> Workspace</div><div class="service"><i></i><span id="connection">Connecting</span></div></header>
+<div class="workspace">
+<section class="heading"><div><h1>Fleet inventory</h1><p>Node health and discovered agents across the workspace.</p></div><button id="refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.02 9.35h4.99V4.37M3 19.63v-4.99h4.99M3.8 9a8.25 8.25 0 0 1 13.6-3.1l3.6 3.45M21 15a8.25 8.25 0 0 1-13.6 3.1L3 14.64"/></svg>Refresh</button></section>
+<section class="metrics" aria-label="Fleet totals"><article><h2>Registered nodes</h2><strong id="total">—</strong></article><article><h2>Active nodes</h2><strong id="active">—</strong></article><article><h2>Discovered agents</h2><strong id="agents">—</strong></article></section>
+<section class="panel"><div class="toolbar"><nav aria-label="Inventory view"><button id="nodesTab" aria-pressed="true">Nodes</button><button id="agentsTab" aria-pressed="false">Agents</button></nav><div class="filters"><input id="filter" type="search" aria-label="Search inventory" placeholder="Search inventory…"><select id="health" aria-label="Filter by node health"><option>All statuses</option><option>Active</option><option>Warning</option><option>Inactive</option></select></div></div>
+<div class="scroll"><table><thead id="columns"></thead><tbody id="rows"></tbody></table></div><div id="empty" role="status">Loading inventory…</div><footer><span id="count"></span><span id="sync">Waiting for first update</span></footer></section><p id="error" role="status"></p></div></main>
+<dialog id="details"><div class="dialog-title"><h2 id="name"></h2><button id="close">Close</button></div><dl id="properties"></dl><h3>Discovered agents</h3><ul id="agentList"></ul></dialog>
+</body></html>

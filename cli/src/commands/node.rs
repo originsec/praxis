@@ -7,7 +7,11 @@ use crate::output::{format_short_id, print_header, print_success};
 #[derive(Subcommand)]
 pub enum NodeCommand {
     /// List all connected nodes
-    List,
+    List {
+        /// Print the inventory as JSON
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Select a node by ID prefix
     Select {
@@ -24,17 +28,35 @@ pub enum NodeCommand {
 
 pub async fn execute(client: &Client, command: NodeCommand) -> Result<()> {
     match command {
-        NodeCommand::List => list_nodes(client).await,
+        NodeCommand::List { json } => list_nodes(client, json).await,
         NodeCommand::Select { node } => select_node(client, &node).await,
         NodeCommand::Reset { node } => reset_node(client, &node).await,
     }
 }
 
-async fn list_nodes(client: &Client) -> Result<()> {
+async fn list_nodes(client: &Client, json: bool) -> Result<()> {
     let state = client
         .get_state()
         .await
         .ok_or_else(|| anyhow!("No state available"))?;
+
+    if json {
+        let nodes: Vec<_> = state
+            .nodes
+            .iter()
+            .map(|node| {
+                serde_json::json!({
+                    "id": node.node_id,
+                    "name": node.machine_name,
+                    "os": node.os_details,
+                    "updated": node.last_update,
+                    "agents": node.discovered_agents,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string(&nodes)?);
+        return Ok(());
+    }
 
     if state.nodes.is_empty() {
         println!("No nodes connected");

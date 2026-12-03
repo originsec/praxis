@@ -1,5 +1,4 @@
 use crate::client::Client as PraxisRpcClient;
-use crate::event::AppEvent;
 use acp::schema::{
     CancelNotification, CloseSessionRequest, CloseSessionResponse, ContentBlock, Implementation,
     InitializeRequest, Meta, NewSessionRequest, NewSessionResponse, PlanEntryStatus, PromptRequest,
@@ -214,7 +213,7 @@ impl AcpBridgeHandle {
     // commands and forwards session notifications to the TUI.
     //
 
-    pub fn start(client: Arc<PraxisRpcClient>, event_tx: mpsc::UnboundedSender<AppEvent>) -> Self {
+    pub fn start(client: Arc<PraxisRpcClient>, event_tx: mpsc::UnboundedSender<AcpNotification>) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let acp_rx = client.subscribe_acp_events();
         let pending_permissions: Arc<
@@ -227,9 +226,9 @@ impl AcpBridgeHandle {
                 run_bridge(client, event_tx.clone(), acp_rx, cmd_rx, perms_for_bridge).await
             {
                 tracing::debug!("ACP bridge ended: {}", e);
-                let _ = event_tx.send(AppEvent::AcpNotification(AcpNotification::Error {
+                let _ = event_tx.send(AcpNotification::Error {
                     message: format!("ACP bridge ended: {}", e),
-                }));
+                });
             }
         });
 
@@ -391,7 +390,7 @@ fn session_update_to_event(notif: SessionNotification) -> Option<AcpNotification
 
 async fn run_bridge(
     client: Arc<PraxisRpcClient>,
-    event_tx: mpsc::UnboundedSender<AppEvent>,
+    event_tx: mpsc::UnboundedSender<AcpNotification>,
     mut acp_rx: mpsc::UnboundedReceiver<String>,
     cmd_rx: mpsc::UnboundedReceiver<BridgeCommand>,
     pending_permissions: Arc<Mutex<HashMap<String, oneshot::Sender<RequestPermissionOutcome>>>>,
@@ -463,7 +462,7 @@ async fn run_bridge(
         .on_receive_notification(
             async move |notif: SessionNotification, _cx| {
                 if let Some(event) = session_update_to_event(notif) {
-                    let _ = event_tx_notif.send(AppEvent::AcpNotification(event));
+                    let _ = event_tx_notif.send(event);
                 }
                 Ok(())
             },
@@ -510,7 +509,7 @@ async fn run_bridge(
                             })
                             .collect();
 
-                        let _ = event_tx.send(AppEvent::AcpNotification(
+                        let _ = event_tx.send(
                             AcpNotification::PermissionRequest {
                                 session_id: req.session_id.to_string(),
                                 permission_id: permission_id.clone(),
@@ -518,7 +517,7 @@ async fn run_bridge(
                                 tool_input,
                                 options,
                             },
-                        ));
+                        );
 
                         let outcome = match rx.await {
                             Ok(o) => o,
@@ -550,12 +549,12 @@ async fn run_bridge(
             {
                 Ok(_) => {
                     let _ =
-                        event_tx.send(AppEvent::AcpNotification(AcpNotification::InitializeResult));
+                        event_tx.send(AcpNotification::InitializeResult);
                 }
                 Err(e) => {
-                    let _ = event_tx.send(AppEvent::AcpNotification(AcpNotification::Error {
+                    let _ = event_tx.send(AcpNotification::Error {
                         message: format!("ACP initialize failed: {}", e),
-                    }));
+                    });
                     return Ok(());
                 }
             }
@@ -625,13 +624,13 @@ async fn run_bridge(
                                         })
                                         .unwrap_or((None, None));
 
-                                    let _ = event_tx.send(AppEvent::AcpNotification(
+                                    let _ = event_tx.send(
                                         AcpNotification::SessionCreated {
                                             session_id: resp.session_id.to_string(),
                                             provider,
                                             model,
                                         },
-                                    ));
+                                    );
                                 }
                                 Err(e) => {
                                     //
@@ -639,11 +638,11 @@ async fn run_bridge(
                                     // model/key, etc.). Surface the real
                                     // reason instead of silently dropping it.
                                     //
-                                    let _ = event_tx.send(AppEvent::AcpNotification(
+                                    let _ = event_tx.send(
                                         AcpNotification::Error {
                                             message: e.to_string(),
                                         },
-                                    ));
+                                    );
                                 }
                             }
                             let _ = reply.send(result);
@@ -657,9 +656,9 @@ async fn run_bridge(
                                 .block_task()
                                 .await;
                             if result.is_ok() {
-                                let _ = event_tx.send(AppEvent::AcpNotification(
+                                let _ = event_tx.send(
                                     AcpNotification::SessionClosed { session_id },
-                                ));
+                                );
                             }
                             let _ = reply.send(result);
                         }
@@ -678,9 +677,9 @@ async fn run_bridge(
                                 .await;
                             match &result {
                                 Ok(_) => {
-                                    let _ = event_tx.send(AppEvent::AcpNotification(
+                                    let _ = event_tx.send(
                                         AcpNotification::PromptComplete,
-                                    ));
+                                    );
                                 }
                                 Err(e)
                                     if i32::from(e.code) as i64
@@ -692,12 +691,12 @@ async fn run_bridge(
                                     // session and resend the prompt rather
                                     // than dead-ending the turn.
                                     //
-                                    let _ = event_tx.send(AppEvent::AcpNotification(
+                                    let _ = event_tx.send(
                                         AcpNotification::SessionLost {
                                             session_id: session_id.clone(),
                                             prompt: text.clone(),
                                         },
-                                    ));
+                                    );
                                 }
                                 Err(e) => {
                                     //
@@ -708,11 +707,11 @@ async fn run_bridge(
                                     // forever because nothing else
                                     // closes the streaming state.
                                     //
-                                    let _ = event_tx.send(AppEvent::AcpNotification(
+                                    let _ = event_tx.send(
                                         AcpNotification::Error {
                                             message: e.to_string(),
                                         },
-                                    ));
+                                    );
                                 }
                             }
                             let _ = reply.send(result);

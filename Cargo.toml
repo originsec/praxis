@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["cli", "common", "node", "semantic_parser", "service"]
+members = ["cli", "common", "node", "semantic_parser", "service", "webui/backend"]
 exclude = ["web"]
 
 [workspace.package]

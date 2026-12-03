@@ -457,7 +457,22 @@ impl App {
         client_id: String,
         event_tx: mpsc::UnboundedSender<AppEvent>,
     ) -> Self {
-        let acp = AcpBridgeHandle::start(client.clone(), event_tx.clone());
+        let (acp_tx, mut acp_rx) = mpsc::unbounded_channel::<AcpNotification>();
+        let acp = AcpBridgeHandle::start(client.clone(), acp_tx);
+        {
+            //
+            // Adapt the decoupled ACP bridge (emits AcpNotification) back onto
+            // the unified app event channel the TUI loop consumes.
+            //
+            let et = event_tx.clone();
+            tokio::spawn(async move {
+                while let Some(n) = acp_rx.recv().await {
+                    if et.send(AppEvent::AcpNotification(n)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         Self {
             active_window: Window::Orchestrator,
             orchestrator: OrchestratorState::default(),

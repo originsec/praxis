@@ -1,0 +1,28 @@
+[package]
+name = "praxis_webui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Praxis Web UI bridge - serves the browser client over HTTP/WebSocket and drives the RabbitMQ client protocol"
+
+[[bin]]
+name = "praxis_webui"
+path = "src/main.rs"
+
+[dependencies]
+common = { package = "praxis_common", path = "../../common" }
+praxis_cli = { path = "../../cli" }
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws", "json"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+agent-client-protocol = { version = "0.11", features = ["unstable_session_close", "unstable_session_model", "unstable_session_usage"] }
