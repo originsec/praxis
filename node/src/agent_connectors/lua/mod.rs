@@ -1,6 +1,7 @@
 pub mod cdp;
 #[cfg(test)]
 mod connector_tests;
+pub mod dry_run;
 pub mod runtime;
 mod session;
 mod uia;

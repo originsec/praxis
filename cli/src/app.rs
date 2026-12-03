@@ -1,5 +1,6 @@
 mod agent_scripts;
 mod chain_form;
+mod connector_author;
 mod forms;
 pub mod help;
 mod input;
@@ -16,6 +17,7 @@ mod settings;
 pub use self::chain_form::{
     collect_session_groups, element_issues, input_port_count, output_port_count,
 };
+pub use self::connector_author::*;
 pub use self::forms::*;
 pub use self::intercept::InterceptState;
 pub use self::log_query::LogQueryState;
@@ -61,6 +63,7 @@ pub(crate) enum KeyCapture {
     Chain,
     Trigger,
     Model,
+    ConnectorAuthor,
     AddRemoteNode,
     Rule,
     SettingsDropdown,
@@ -575,6 +578,7 @@ impl App {
                 true
             }
             AppEvent::DocHelper(event) => self.apply_doc_helper_event(event),
+            AppEvent::ConnectorAuthor(event) => self.apply_connector_author_event(event).await,
             AppEvent::SessionListPoll => false,
             AppEvent::OrchestratorRetryRecovery => {
                 if self.orchestrator.recovering {
@@ -1213,6 +1217,8 @@ impl App {
             KeyCapture::Trigger
         } else if self.settings.model_form.is_some() {
             KeyCapture::Model
+        } else if self.settings.connector_form.is_some() || self.settings.connector_view.is_some() {
+            KeyCapture::ConnectorAuthor
         } else if self.add_remote_node_form.is_some() {
             KeyCapture::AddRemoteNode
         } else if self.intercept.rule_form.is_some() {
@@ -1268,6 +1274,7 @@ impl App {
             KeyCapture::Chain => self.handle_chain_form_key(key).await,
             KeyCapture::Trigger => self.handle_trigger_form_key(key).await,
             KeyCapture::Model => self.handle_model_form_key(key).await,
+            KeyCapture::ConnectorAuthor => self.handle_connector_author_key(key).await,
             KeyCapture::AddRemoteNode => self.handle_add_remote_node_form_key(key).await,
             KeyCapture::Rule => self.handle_rule_form_key(key).await,
             KeyCapture::SettingsDropdown => self.handle_settings_key(key).await,
