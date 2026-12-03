@@ -396,7 +396,7 @@ async fn run_main_loop() -> Result<()> {
     // Initialize Orchestrator manager, ACP server, and ACP node proxy.
     // The proxy is constructed first because several managers depend on it.
     //
-    let orchestrator_manager = Arc::new(OrchestratorManager::new());
+    let orchestrator_manager = Arc::new(OrchestratorManager::new(database.clone()));
     let acp_node_proxy = acp_node_proxy::AcpNodeProxy::new();
     let acp_server = Arc::new(acp_server::AcpServer::new(
         orchestrator_manager.clone(),

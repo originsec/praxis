@@ -169,6 +169,15 @@ struct ClientState {
     //
     connector_author_subs:
         HashMap<String, mpsc::UnboundedSender<crate::event::ConnectorAuthorEvent>>,
+
+    //
+    // Persistent server-side orchestrator sessions.
+    //
+    pending_orchestrator_session_list:
+        Option<oneshot::Sender<Vec<common::OrchestratorSessionSummary>>>,
+    pending_orchestrator_session_get:
+        Option<oneshot::Sender<Option<common::OrchestratorSessionDetail>>>,
+    pending_orchestrator_session_delete: Option<oneshot::Sender<bool>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1058,6 +1067,25 @@ impl Client {
                 }
             }
 
+            //
+            // Persistent server-side orchestrator session responses.
+            //
+            ClientDirectMessage::OrchestratorSessionListResponse { sessions } => {
+                if let Some(tx) = state.pending_orchestrator_session_list.take() {
+                    let _ = tx.send(sessions);
+                }
+            }
+            ClientDirectMessage::OrchestratorSessionGetResponse { session } => {
+                if let Some(tx) = state.pending_orchestrator_session_get.take() {
+                    let _ = tx.send(session);
+                }
+            }
+            ClientDirectMessage::OrchestratorSessionDeleteResponse { deleted, .. } => {
+                if let Some(tx) = state.pending_orchestrator_session_delete.take() {
+                    let _ = tx.send(deleted);
+                }
+            }
+
             _ => {}
         }
     }
@@ -1813,6 +1841,51 @@ impl Client {
             client_id: self.client_id.clone(),
             request_id,
         })
+        .await
+    }
+
+    pub async fn list_orchestrator_sessions(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Vec<common::OrchestratorSessionSummary>> {
+        let message = ClientSignalMessage::OrchestratorSessionList {
+            client_id: self.client_id.clone(),
+            limit,
+        };
+        self.request(
+            "orchestrator session list",
+            |s| &mut s.pending_orchestrator_session_list,
+            message,
+        )
+        .await
+    }
+
+    pub async fn get_orchestrator_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<common::OrchestratorSessionDetail>> {
+        let message = ClientSignalMessage::OrchestratorSessionGet {
+            client_id: self.client_id.clone(),
+            session_id: session_id.to_string(),
+        };
+        self.request(
+            "orchestrator session get",
+            |s| &mut s.pending_orchestrator_session_get,
+            message,
+        )
+        .await
+    }
+
+    pub async fn delete_orchestrator_session(&self, session_id: &str) -> Result<bool> {
+        let message = ClientSignalMessage::OrchestratorSessionDelete {
+            client_id: self.client_id.clone(),
+            session_id: session_id.to_string(),
+        };
+        self.request(
+            "orchestrator session delete",
+            |s| &mut s.pending_orchestrator_session_delete,
+            message,
+        )
         .await
     }
 

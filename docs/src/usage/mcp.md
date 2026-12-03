@@ -30,6 +30,17 @@ PRAXIS_MCP_PORT=9090 docker compose up --build
 
 Then update the port under **Settings** > **Service** to match.
 
+## Protocol Versions
+
+The server is dual-era and serves both kinds of MCP client on the same `/mcp` endpoint:
+
+| Protocol version | Client behaviour | How Praxis serves it |
+|------------------|------------------|----------------------|
+| `2026-07-28` | Stateless: no handshake or session; every request carries `MCP-Protocol-Version`, `Mcp-Method` (and `Mcp-Name`), and `_meta` with the protocol version and client capabilities | Each request is served independently. `server/discover` advertises every supported version. All stateless requests share one internal service connection, so tool calls from modern clients run one at a time |
+| `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` | `initialize` handshake, then an `Mcp-Session-Id` on each request | One session (and one internal service connection) per client, as before |
+
+A request is treated as 2026-07-28 when its `MCP-Protocol-Version` header names that revision or later; anything else (including a missing header) takes the session-based path. Requests naming a version the server does not implement get `400 Bad Request` with an `UnsupportedProtocolVersionError` listing the supported versions. The built-in Orchestrator connects using the session-based handshake.
+
 ## AI Agent Integration
 
 MCP-compatible AI assistants can connect to the Praxis MCP server to control the entire C2 network. This enables AI agents to discover nodes, run recon, create sessions, execute operations, and search traffic — all through structured tool calls.
@@ -75,7 +86,18 @@ All recon tools take a `node` prefix and an `agent` short-name.
 
 - `recon_run` — Run static reconnaissance (`node`, `agent`)
 - `recon_run_semantic` — Run semantic reconnaissance, includes internal tools (`node`, `agent`)
-- `recon_list` — List stored recon data (`node`, `agent`, `section` = all/sessions/tools/projects/configs)
+- `recon_list` — List stored recon data (`node`, `agent`, `section`). Sections:
+  - `all` (default) — everything below except the `memory` / `instructions` views
+  - `sessions`, `projects`, `configs`
+  - `tools` — MCP servers, skills, internal tools
+  - `hooks` — event, matcher, hook type, command, scope, source file
+  - `plugins` — installed plugins plus configured `marketplaces`
+  - `credentials` — credential store metadata (path, kind, exists, last modified, non-secret metadata; never secret values)
+  - `memory`, `instructions` — config items whose type is a memory store or instruction/rules file (readable via `recon_config_read`)
+
+  An unknown section returns an error listing the valid values. `recon_run`
+  / `recon_run_semantic` summaries include `hooks`, `plugins`,
+  `marketplaces` and `credentials` counts.
 - `recon_config_read` — Read config file content discovered by recon (`node`, `agent`, optional `path`)
 - `recon_session_read` — Read session file content (`node`, `agent`, optional `path`)
 - `recon_config_grep` — Grep config files with regex (`node`, `agent`, `pattern`, optional `paths`)

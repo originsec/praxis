@@ -71,7 +71,7 @@ pub(super) fn render_node_detail(
                     Span::styled(" prompt running", Style::default().fg(STATUS_RUNNING)),
                 ]));
                 let short = if prompt_text.len() > 80 {
-                    format!("{}…", &prompt_text[..80])
+                    format!("{}…", common::truncate_str(prompt_text, 80))
                 } else {
                     prompt_text.clone()
                 };

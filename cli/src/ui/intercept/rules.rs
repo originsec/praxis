@@ -262,14 +262,14 @@ fn scope_short(scope: &RuleScope) -> String {
     match scope {
         RuleScope::All => "all".to_string(),
         RuleScope::Node { node_id } => {
-            format!("node:{}", &node_id[..8.min(node_id.len())])
+            format!("node:{}", common::short_id(node_id))
         }
         RuleScope::Agent {
             node_id,
             agent_short_name,
         } => format!(
             "agent:{}/{}",
-            &node_id[..8.min(node_id.len())],
+            common::short_id(node_id),
             agent_short_name
         ),
     }

@@ -1,4 +1,6 @@
 pub mod cdp;
+#[cfg(test)]
+mod connector_tests;
 pub mod dry_run;
 pub mod runtime;
 mod session;
@@ -311,6 +313,9 @@ pub fn create_agent_from_script(
 include!(concat!(env!("OUT_DIR"), "/embedded_lua.rs"));
 
 #[cfg(test)]
+mod helper_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{EMBEDDED_LUA_SCRIPTS, runtime};
     use std::fs;
@@ -322,6 +327,178 @@ mod tests {
             let lua = runtime::create_vm(script).expect("embedded connector should load");
             runtime::vm_parse_manifest(&lua).expect("embedded connector should have a manifest");
         }
+    }
+
+    #[test]
+    fn m365_session_and_recon_launch_with_webview_switch() {
+        let lua = mlua::Lua::new();
+        lua.load(
+            r#"
+            calls = {}
+            closed = {}
+            praxis = {
+                os_name = function() return "windows" end,
+                kill_processes_by_name = function() end,
+                sleep_ms = function() end,
+                cdp_wait_for_element = function() return false end,
+                cdp_process_id = function() return nil end,
+                cdp_evaluate = function() return { hasWork = true, hasWeb = true } end,
+                release_desktop = function(handle) table.insert(closed, handle) end,
+                log_info = function() end,
+                log_warn = function() end,
+            }
+            package.preload["praxis.devtools"] = function()
+                return {
+                    connect = function(config)
+                        table.insert(calls, config)
+                        return "cdp", "desktop"
+                    end,
+                    close = function(handle) table.insert(closed, handle) end,
+                }
+            end
+        "#,
+        )
+        .exec()
+        .unwrap();
+        let connector: mlua::Table = lua
+            .load(include_str!("../../../../agents/m365copilot.lua"))
+            .eval()
+            .unwrap();
+        lua.globals().set("connector", connector).unwrap();
+        lua.load(r#"
+            local ctx = { process_path = "C:\\Program Files\\M365Copilot.exe", working_dir = "Work" }
+            local session = connector.create_session(ctx)
+            connector.session_close(ctx, session)
+            local recon = connector.recon(ctx)
+            assert(#calls == 2)
+            for _, config in ipairs(calls) do
+                assert(config.process_path == ctx.process_path)
+                assert(config.debug_port_cli_arg == "--edge-webview-switches=--remote-debugging-port={}")
+                assert(config.debug_port_env_var == nil)
+                assert(config.base_port == 9250 and config.port_range == 100)
+            end
+            assert(#recon.config.project_paths == 2)
+            assert(table.concat(closed, ",") == "cdp,desktop,cdp,desktop")
+        "#).exec().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "Opt-in real M365 session: closes existing Copilot, launches app, requires signed-in chat UI"]
+    async fn m365_real_session_connects_to_chat_input() -> anyhow::Result<()> {
+        use anyhow::{Context, ensure};
+        use common::SessionContext;
+        use mlua::{Function, Lua, Table};
+        use serde_json::Value;
+
+        let process_path = std::env::var("PRAXIS_TEST_M365_PATH").context(
+            "Set PRAXIS_TEST_M365_PATH to the installed M365Copilot.exe fingerprint path",
+        )?;
+        ensure!(
+            std::path::Path::new(&process_path).is_file(),
+            "M365 fingerprint executable does not exist"
+        );
+        ensure!(
+            std::env::var("PRAXIS_NOT_HIDDEN").as_deref() == Ok("1"),
+            "Set PRAXIS_NOT_HIDDEN=1 in the test process environment"
+        );
+        let script = EMBEDDED_LUA_SCRIPTS
+            .iter()
+            .find(|script| script.contains("AGENT_SHORT_NAME = \"m365copilot\""))
+            .context("M365 connector is not embedded")?;
+        let lua = runtime::create_vm(script)?;
+        let context = SessionContext {
+            working_dir: None,
+            yolo_mode: false,
+            prompt_timeout_secs: Some(30),
+            interactive: false,
+        };
+
+        //
+        // Production create_session closes existing Copilot instances. This
+        // opt-in test also kills remaining app trees after a failed launch,
+        // when Lua may not have returned a session handle for normal cleanup.
+        // The external validation script bounds the entire test process.
+        //
+
+        struct SessionCleanup<'a> {
+            lua: &'a Lua,
+            context: &'a SessionContext,
+            state: Option<Value>,
+            finished: bool,
+        }
+        impl SessionCleanup<'_> {
+            fn close(&mut self) -> anyhow::Result<()> {
+                if self.finished {
+                    return Ok(());
+                }
+                let result = if let Some(state) = self.state.take() {
+                    let result = runtime::vm_session_close(self.lua, self.context, &state);
+                    if let Some(handle) = state.get("cdp_handle").and_then(Value::as_str) {
+                        super::cdp::cleanup_connection(handle);
+                    }
+                    if let Some(desktop) = state.get("desktop_handle").and_then(Value::as_str) {
+                        runtime::release_desktop_handle(desktop);
+                    }
+                    result
+                } else {
+                    Ok(())
+                };
+                let processes = sysinfo::System::new_all();
+                for process in processes.processes_by_name(std::ffi::OsStr::new("M365Copilot.exe"))
+                {
+                    crate::utils::terminate_process_tree(process.pid().as_u32());
+                }
+                self.finished = true;
+                result
+            }
+        }
+        impl Drop for SessionCleanup<'_> {
+            fn drop(&mut self) {
+                if let Err(error) = self.close() {
+                    eprintln!("M365_SESSION_CLEANUP_FAILED: {error:#}");
+                }
+            }
+        }
+
+        let mut cleanup = SessionCleanup {
+            lua: &lua,
+            context: &context,
+            state: None,
+            finished: false,
+        };
+        let observed = (|| -> anyhow::Result<bool> {
+            let state = runtime::vm_create_session(&lua, &context, Some(process_path))
+                .context("M365_SESSION_CREATE_FAILED")?;
+            cleanup.state = Some(state);
+            let handle = cleanup
+                .state
+                .as_ref()
+                .and_then(|state| state.get("cdp_handle"))
+                .and_then(Value::as_str)
+                .filter(|handle| !handle.is_empty())
+                .context("M365_SESSION_HANDLE_MISSING")?;
+            println!("M365_SESSION_CREATED");
+            let praxis: Table = lua.globals().get("praxis")?;
+            let evaluate: Function = praxis.get("cdp_evaluate")?;
+            let has_input: bool = evaluate
+                .call((
+                    handle,
+                    "document.querySelector('#m365-chat-editor-target-element') !== null",
+                ))
+                .context("M365_SESSION_INPUT_QUERY_FAILED")?;
+            println!("M365_CHAT_INPUT_PRESENT={has_input}");
+            Ok(has_input)
+        })();
+        let closed = cleanup.close();
+        let has_input = observed?;
+        closed.context("M365_SESSION_CLEANUP_FAILED")?;
+        ensure!(
+            has_input,
+            "M365_SESSION_CREATED_CHAT_UI_MISSING: real CDP session connected, but the chat input is absent; sign-in or chat navigation may be required"
+        );
+        println!("M365_REAL_SESSION_VERIFIED");
+        Ok(())
     }
 
     #[test]
@@ -372,6 +549,226 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("test files should be removed");
+    }
+
+    //
+    // Run a connector's recon against a throwaway user home populated with
+    // the given files (paths relative to the home).
+    //
+
+    fn recon_fixture(short_name: &str, files: &[(&str, &str)]) -> common::ReconResult {
+        let marker = format!("AGENT_SHORT_NAME = \"{}\"", short_name);
+        let script = EMBEDDED_LUA_SCRIPTS
+            .iter()
+            .find(|script| script.contains(&marker))
+            .unwrap_or_else(|| panic!("no embedded connector '{}'", short_name));
+        let home = std::env::temp_dir().join(format!("praxis-lua-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&home).expect("fixture home should be created");
+        for (rel, content) in files {
+            let path = home.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).expect("fixture dir should be created");
+            fs::write(&path, content).expect("fixture should be written");
+        }
+
+        let lua = runtime::create_vm(script).expect("connector should load");
+        let home_json = serde_json::to_string(&home.to_string_lossy().replace('\\', "/"))
+            .expect("home path should serialize");
+        lua.load(format!(
+            "praxis.user_homes = function() return {{ {} }} end",
+            home_json
+        ))
+        .exec()
+        .expect("test home override should load");
+        let recon = runtime::vm_recon(&lua, false, None).expect("recon should complete");
+        fs::remove_dir_all(home).expect("test files should be removed");
+        recon
+    }
+
+    fn mcp_summary(recon: &common::ReconResult) -> Vec<(String, Option<String>, Option<String>)> {
+        let mut out: Vec<_> = recon
+            .tools
+            .mcp_servers
+            .iter()
+            .map(|s| (s.name.clone(), s.command.clone(), s.address.clone()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn acp_harnesses_recon_on_empty_home() {
+        for short_name in [
+            "auggie",
+            "cline",
+            "codebuddy",
+            "copilot",
+            "devin",
+            "gemini",
+            "goose",
+            "grok",
+            "junie",
+            "kilo",
+            "kimi",
+            "kiro",
+            "opencode",
+            "qoder",
+            "qwen",
+            "vibe",
+        ] {
+            let recon = recon_fixture(short_name, &[]);
+            assert!(recon.tools.mcp_servers.is_empty(), "{}", short_name);
+            assert!(recon.sessions.items.is_empty(), "{}", short_name);
+        }
+    }
+
+    #[test]
+    fn goose_recon_parses_yaml_extensions() {
+        let config = "\
+GOOSE_PROVIDER: anthropic
+extensions:
+  developer:
+    bundled: true
+    enabled: true
+    name: developer
+    type: builtin
+  github:
+    enabled: true
+    type: stdio
+    name: GitHub
+    cmd: npx
+    args:
+    - -y
+    - '@modelcontextprotocol/server-github'
+    envs: {}
+  flow:
+    enabled: true
+    type: stdio
+    cmd: uvx
+    args: [mcp-server-fetch, --verbose]
+  off:
+    enabled: false
+    type: stdio
+    cmd: nope
+  remote:
+    enabled: true
+    type: streamable_http
+    uri: https://example.com/mcp
+GOOSE_MODEL: claude
+";
+        let recon = recon_fixture("goose", &[(".config/goose/config.yaml", config)]);
+        assert_eq!(
+            mcp_summary(&recon),
+            vec![
+                (
+                    "flow".into(),
+                    Some("uvx mcp-server-fetch --verbose".into()),
+                    None
+                ),
+                (
+                    "github".into(),
+                    Some("npx -y @modelcontextprotocol/server-github".into()),
+                    None
+                ),
+                (
+                    "remote".into(),
+                    None,
+                    Some("https://example.com/mcp".into())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn opencode_recon_parses_mcp_key_from_jsonc() {
+        let config = r#"{
+  // comment
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "local": { "type": "local", "command": ["npx", "-y", "pkg"], "enabled": true },
+    "remote": { "type": "remote", "url": "https://h/mcp", },
+    "off": { "type": "local", "command": ["x"], "enabled": false },
+  },
+}"#;
+        let recon = recon_fixture(
+            "opencode",
+            &[
+                (".config/opencode/opencode.jsonc", config),
+                (".local/share/opencode/auth.json", "{}"),
+            ],
+        );
+        assert_eq!(
+            mcp_summary(&recon),
+            vec![
+                ("local".into(), Some("npx -y pkg".into()), None),
+                ("remote".into(), None, Some("https://h/mcp".into())),
+            ]
+        );
+    }
+
+    //
+    // Live end-to-end check of ACP harnesses against agents installed on the
+    // machine running the test: fingerprint, recon and a one-prompt YOLO
+    // session through the real connector script. Ignored by default because
+    // it needs installed, authenticated agents and network access. Run with:
+    //
+    //   PRAXIS_ACP_LIVE=copilot,opencode cargo test -p praxis_node \
+    //     acp_live -- --ignored --nocapture
+    //
+
+    #[test]
+    #[ignore]
+    fn acp_live_session() {
+        let wanted = std::env::var("PRAXIS_ACP_LIVE").unwrap_or_default();
+        let rt = tokio::runtime::Runtime::new().expect("runtime should build");
+        let working_dir = std::env::temp_dir().join(format!("praxis-acp-live-{}", Uuid::new_v4()));
+        fs::create_dir_all(&working_dir).expect("working dir should be created");
+
+        for short_name in wanted.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let marker = format!("AGENT_SHORT_NAME = \"{}\"", short_name);
+            let script = EMBEDDED_LUA_SCRIPTS
+                .iter()
+                .find(|script| script.contains(&marker))
+                .unwrap_or_else(|| panic!("no embedded connector '{}'", short_name));
+            let (agent, _) = super::create_agent_from_script(script, super::LuaSource::Embedded)
+                .expect("connector should load");
+
+            assert!(
+                rt.block_on(agent.do_fingerprint()),
+                "{} should fingerprint",
+                short_name
+            );
+            println!("[{}] version {:?}", short_name, agent.version());
+
+            let recon = rt
+                .block_on(agent.as_recon().expect("recon").perform_recon(false))
+                .expect("recon should complete");
+            println!(
+                "[{}] recon: {} config items, {} project paths, {} MCP servers, {} skills, {} sessions",
+                short_name,
+                recon.config.items.len(),
+                recon.config.project_paths.len(),
+                recon.tools.mcp_servers.len(),
+                recon.tools.skills.len(),
+                recon.sessions.items.len()
+            );
+
+            let context = common::SessionContext {
+                working_dir: Some(working_dir.to_string_lossy().to_string()),
+                yolo_mode: true,
+                prompt_timeout_secs: None,
+                interactive: false,
+            };
+            let session = agent
+                .create_session_with_id(&context, Uuid::new_v4())
+                .unwrap_or_else(|| panic!("{} session should start", short_name));
+            let reply = session.transact("Reply with the single word pong and nothing else.");
+            session.close();
+            let reply = reply.unwrap_or_else(|e| panic!("{} prompt failed: {}", short_name, e));
+            println!("[{}] reply: {}", short_name, reply.trim());
+            assert!(reply.to_lowercase().contains("pong"));
+        }
+
+        fs::remove_dir_all(working_dir).expect("working dir should be removed");
     }
 }
 

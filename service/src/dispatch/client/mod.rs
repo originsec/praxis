@@ -13,6 +13,7 @@ mod logs;
 mod lua_scripts;
 mod nodes;
 mod opdefs;
+mod orchestrator_sessions;
 mod payloads;
 mod semantic_ops;
 mod toolkit;
@@ -29,6 +30,7 @@ use logs::*;
 use lua_scripts::*;
 use nodes::*;
 use opdefs::*;
+use orchestrator_sessions::*;
 use payloads::*;
 use semantic_ops::*;
 use toolkit::*;
@@ -81,6 +83,21 @@ pub async fn handle(ctx: &ServiceContext, message: ClientSignalMessage) -> Resul
             client_id: _,
             request_id,
         } => handle_connector_author_cancel(ctx, request_id).await,
+
+        //
+        // Persistent server-side orchestrator sessions.
+        //
+        ClientSignalMessage::OrchestratorSessionList { client_id, limit } => {
+            handle_orchestrator_session_list(ctx, client_id, limit).await
+        }
+        ClientSignalMessage::OrchestratorSessionGet {
+            client_id,
+            session_id,
+        } => handle_orchestrator_session_get(ctx, client_id, session_id).await,
+        ClientSignalMessage::OrchestratorSessionDelete {
+            client_id,
+            session_id,
+        } => handle_orchestrator_session_delete(ctx, client_id, session_id).await,
 
         //
         // Semantic operations.

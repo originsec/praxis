@@ -175,10 +175,13 @@ fn check_manifest(lua: &Lua, result: &mut ConnectorDryRun) -> bool {
             result.callbacks.push(name.to_string());
         }
     }
+    const SESSION_CALLBACKS: &[&str] = &["create_session", "session_transact", "session_close"];
+    let is_recon_only = is_function("recon") && !SESSION_CALLBACKS.iter().any(|n| is_function(n));
+
     let missing: Vec<&str> = REQUIRED_CALLBACKS
         .iter()
         .copied()
-        .filter(|name| !is_function(name))
+        .filter(|name| !(is_recon_only && SESSION_CALLBACKS.contains(name)) && !is_function(name))
         .collect();
     if !missing.is_empty() {
         fail(
